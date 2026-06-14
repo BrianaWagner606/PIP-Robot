@@ -1,0 +1,19 @@
+# Node / build
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local launcher / machine-specific
+bds-path.txt
+
+# Secrets (none yet; here so future keys never get committed)
+*-key.txt
+**/terraform.tfvars
+**/*.tfstate*
+**/.terraform/
+
+# OS / editor junk
+Thumbs.db
+desktop.ini
+.DS_Store
+*.log
