@@ -304,14 +304,19 @@ function runPythonProgram(player, pip, source) {
 
 async function showCodeForm(player, pip, prefillCode, prefillName) {
   const code0 = prefillCode ?? lastCodeByPlayer.get(player.id) ?? SAMPLE_CODE;
+  // The form's text box can't be resized (Bedrock limit), so keep its label short
+  // and put the full cheat-sheet in chat where it's readable and scrolls.
+  player.sendMessage("§b[PIP]§r §7Moves: §fpip.forward() turn() left() mine() up() down() place()");
+  player.sendMessage("§7Sensors: §fpip.scan() pip.blocked() pip.scan_down()§7   Logic: §ffor i in range(n):  if …:  while …:  def name():");
+  player.sendMessage("§7Type in the box (scroll inside it for long code); separate steps with §f;§7 or new lines. Examples: §a/scriptevent pip:recipes");
   const form = new ModalFormData()
     .title("PIP — write Python")
     .textField(
-      "Moves: pip.forward/turn/left/mine/up/down/place. Sensors: pip.scan(), pip.blocked(), pip.scan_down().\nUse for / if / while / def. Separate steps with ; or new lines.",
-      "type Python here",
+      "Your code",
+      "for i in range(4): pip.forward(); pip.turn()",
       { defaultValue: code0 }
     )
-    .textField("Save as (optional name)", "e.g. spiral", { defaultValue: prefillName ?? "" });
+    .textField("Save as (optional)", "name, e.g. spiral", { defaultValue: prefillName ?? "" });
 
   const response = await showForm(player, form);
   if (!response || response.canceled) {
