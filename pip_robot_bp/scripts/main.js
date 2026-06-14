@@ -309,9 +309,9 @@ async function showCodeForm(player, pip, prefillCode, prefillName) {
     .textField(
       "Moves: pip.forward/turn/left/mine/up/down/place. Sensors: pip.scan(), pip.blocked(), pip.scan_down().\nUse for / if / while / def. Separate steps with ; or new lines.",
       "type Python here",
-      code0
+      { defaultValue: code0 }
     )
-    .textField("Save as (optional name)", "e.g. spiral", prefillName ?? "");
+    .textField("Save as (optional name)", "e.g. spiral", { defaultValue: prefillName ?? "" });
 
   const response = await showForm(player, form);
   if (!response || response.canceled) {
