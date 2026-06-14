@@ -425,7 +425,176 @@ function startExecutor() {
   }, 1);
 }
 
+// ============================================================
+//  Lessons: goal + hint + starter code, auto-graded against the world
+// ============================================================
+const DP_LESSONS_DONE = "pip:lessons_done";
+const anchorByPlayer = new Map(); // player.id -> { lessonId, x, y, z, heading }
+
+function getLessonsDone(player) {
+  try {
+    const raw = player.getDynamicProperty(DP_LESSONS_DONE);
+    const arr = raw ? JSON.parse(`${raw}`) : [];
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+function markLessonDone(player, id) {
+  const set = getLessonsDone(player);
+  set.add(id);
+  try { player.setDynamicProperty(DP_LESSONS_DONE, JSON.stringify([...set])); } catch { /* ignore */ }
+}
+
+// ---- world/geometry helpers used by lesson setups and checkers ----
+function headingVec(heading) { return HEADINGS[((heading % 4) + 4) % 4]; }
+function fwdDist(anchor, cell) { const h = headingVec(anchor.heading); return (cell.x - anchor.x) * h.dx + (cell.z - anchor.z) * h.dz; }
+function latDist(anchor, cell) { const h = headingVec(anchor.heading); return Math.abs((cell.x - anchor.x) * (-h.dz) + (cell.z - anchor.z) * h.dx); }
+function cellAhead(anchor, i, dy = 0) { const h = headingVec(anchor.heading); return { x: anchor.x + h.dx * i, y: anchor.y + dy, z: anchor.z + h.dz * i }; }
+function idAt(dim, pos) { const b = dim.getBlock(pos); return b ? `${b.typeId}`.replace(/^minecraft:/, "") : "air"; }
+function setAt(dim, pos, type) { try { const b = dim.getBlock(pos); if (b) b.setType(type); } catch { /* unloaded */ } }
+
+// Clear a flat 5-wide, 10-long platform in front of PIP so it can move/build.
+function setupFlat(pip, anchor) {
+  const dim = pip.dimension;
+  const h = headingVec(anchor.heading);
+  for (let f = 0; f <= 10; f += 1) {
+    for (let s = -2; s <= 2; s += 1) {
+      const x = anchor.x + h.dx * f + (-h.dz) * s;
+      const z = anchor.z + h.dz * f + (h.dx) * s;
+      setAt(dim, { x, y: anchor.y - 1, z }, "minecraft:smooth_stone");
+      setAt(dim, { x, y: anchor.y, z }, "minecraft:air");
+      setAt(dim, { x, y: anchor.y + 1, z }, "minecraft:air");
+    }
+  }
+}
+// Flat platform, then fill the path ahead with blocks to dig (pattern optional).
+function setupWall(pip, anchor, length, pattern) {
+  setupFlat(pip, anchor);
+  const dim = pip.dimension;
+  for (let i = 1; i <= length; i += 1) {
+    const solid = pattern ? pattern(i) : true;
+    setAt(dim, cellAhead(anchor, i), solid ? "minecraft:stone" : "minecraft:air");
+  }
+}
+
+const ok = (msg) => ({ pass: true, msg });
+const no = (msg) => ({ pass: false, msg });
+
+const LESSONS = [
+  {
+    id: "move", title: "1. First moves", concept: "calling commands",
+    goal: "Make PIP move forward 3 blocks.",
+    hint: "Call pip.forward() three times.",
+    starter: "pip.forward()\npip.forward()\npip.forward()",
+    setup: setupFlat,
+    check: (pip, a) => (fwdDist(a, pipCell(pip)) >= 3 && latDist(a, pipCell(pip)) <= 1) ? ok("You moved 3 forward!") : no("Get PIP 3 blocks forward from the start.")
+  },
+  {
+    id: "loop", title: "2. Loops", concept: "for loops",
+    goal: "Use a for loop to move forward 6 blocks.",
+    hint: "for i in range(6):\\n    pip.forward()",
+    starter: "for i in range(6):\n  pip.forward()",
+    setup: setupFlat,
+    check: (pip, a) => (fwdDist(a, pipCell(pip)) >= 6 && latDist(a, pipCell(pip)) <= 1) ? ok("Six blocks with a loop - tidy!") : no("Use a loop to go 6 forward.")
+  },
+  {
+    id: "turn", title: "3. Turning", concept: "turn + sequencing",
+    goal: "Walk an L-shape: 3 forward, turn, 3 more.",
+    hint: "Move 3, then pip.turn(), then move 3 again.",
+    starter: "for i in range(3): pip.forward()\npip.turn()\nfor i in range(3): pip.forward()",
+    setup: setupFlat,
+    check: (pip, a) => (fwdDist(a, pipCell(pip)) >= 3 && latDist(a, pipCell(pip)) >= 3) ? ok("Perfect L-shape!") : no("Go 3 forward, turn, then 3 more.")
+  },
+  {
+    id: "tunnel", title: "4. Dig a tunnel", concept: "mine + loop",
+    goal: "Dig a straight tunnel 5 blocks long.",
+    hint: "Loop: pip.mine() then pip.forward().",
+    starter: "for i in range(5):\n  pip.mine()\n  pip.forward()",
+    setup: (pip, a) => setupWall(pip, a, 5),
+    check: (pip, a) => {
+      const dim = pip.dimension;
+      for (let i = 1; i <= 5; i += 1) {
+        if (idAt(dim, cellAhead(a, i)) !== "air") return no(`Block ${i} ahead isn't dug out yet.`);
+      }
+      return ok("Tunnel cleared!");
+    }
+  },
+  {
+    id: "smart", title: "5. Smart digging", concept: "if + sensors",
+    goal: "Cross 6 blocks, mining ONLY where you're blocked.",
+    hint: "for i in range(6):\\n    if pip.blocked(): pip.mine()\\n    pip.forward()",
+    starter: "for i in range(6):\n  if pip.blocked():\n    pip.mine()\n  pip.forward()",
+    setup: (pip, a) => setupWall(pip, a, 6, (i) => i % 2 === 1),
+    check: (pip, a) => fwdDist(a, pipCell(pip)) >= 6 ? ok("You sensed and dug your way across!") : no("Reach 6 blocks ahead using pip.blocked().")
+  }
+];
+
+async function openLessonsMenu(player, pip) {
+  const done = getLessonsDone(player);
+  const form = new ActionFormData()
+    .title("PIP — lessons")
+    .body(`Learn to code by teaching PIP. ${done.size}/${LESSONS.length} done.`);
+  for (const lesson of LESSONS) {
+    form.button(`${done.has(lesson.id) ? "§a✔ " : ""}§f${lesson.title}\n§7${lesson.concept}`);
+  }
+  form.button("Close");
+
+  const res = await form.show(player);
+  if (res.canceled) {
+    return;
+  }
+  if (res.selection >= 0 && res.selection < LESSONS.length) {
+    await openLesson(player, pip, res.selection);
+  }
+}
+
+async function openLesson(player, pip, index) {
+  const lesson = LESSONS[index];
+  const form = new ActionFormData()
+    .title(lesson.title)
+    .body(`§f${lesson.goal}\n\n§7Concept: §f${lesson.concept}\n§7Hint: §f${lesson.hint}`)
+    .button("▶ Start (prep the area)")
+    .button("✍ Write code")
+    .button("✔ Check my work")
+    .button("Back");
+
+  const res = await form.show(player);
+  if (res.canceled) {
+    return;
+  }
+  if (res.selection === 0) {
+    const anchor = { lessonId: lesson.id, ...pipCell(pip), heading: getHeading(pip) };
+    try { lesson.setup(pip, anchor); } catch { /* ignore */ }
+    anchorByPlayer.set(player.id, anchor);
+    say(player, `§eArea ready for "${lesson.title}". Write your code, run it, then Check.`);
+    await openLesson(player, pip, index);
+  } else if (res.selection === 1) {
+    await showCodeForm(player, pip, lesson.starter, "");
+  } else if (res.selection === 2) {
+    const anchor = anchorByPlayer.get(player.id);
+    if (!anchor || anchor.lessonId !== lesson.id) {
+      say(player, "Press §eStart§r first so I know where the lesson begins.");
+      await openLesson(player, pip, index);
+      return;
+    }
+    let result;
+    try { result = lesson.check(pip, anchor); } catch (e) { result = no(`check error: ${e}`); }
+    if (result.pass) {
+      markLessonDone(player, lesson.id);
+      try { player.playSound("random.levelup"); } catch { /* ignore */ }
+      say(player, `§a⭐ ${result.msg} Lesson complete!`);
+    } else {
+      say(player, `§eNot yet - ${result.msg}`);
+      await openLesson(player, pip, index);
+    }
+  } else {
+    await openLessonsMenu(player, pip);
+  }
+}
+
 function helpText(player) {
+  say(player, "§dNew here? Try the guided lessons: §a/scriptevent pip:lessons");
   say(player, "Ways to program me:");
   player.sendMessage("§f1) Type Python: §a/scriptevent pip:code §7(add a name to save it)");
   player.sendMessage("§7   e.g. §ffor i in range(4): pip.forward(); pip.turn()");
@@ -440,7 +609,7 @@ function setup() {
     if (!event.initialSpawn) {
       return;
     }
-    say(event.player, "Spawn me: §a/scriptevent pip:spawn§r. Write code: §a/scriptevent pip:code§r. Saved programs: §a/scriptevent pip:menu§r. Help: §a/scriptevent pip:help");
+    say(event.player, "Spawn me: §a/scriptevent pip:spawn§r. Try the §a/scriptevent pip:lessons§r! Write code: §apip:code§r. Help: §apip:help");
   });
 
   system.afterEvents.scriptEventReceive.subscribe((event) => {
@@ -488,6 +657,11 @@ function setup() {
       return;
     }
 
+    if (id === "pip:lessons") {
+      system.run(() => { openLessonsMenu(player, pip).catch(() => {}); });
+      return;
+    }
+
     if (id === "pip:run") {
       const hit = player.getBlockFromViewDirection({ maxDistance: 8 });
       const block = hit?.block;
@@ -522,7 +696,7 @@ function setup() {
   startExecutor();
 
   system.runTimeout(() => {
-    console.warn("[PIP] Loaded. Phase 5 ready - sensors live (pip.scan/blocked). Code with /scriptevent pip:code.");
+    console.warn("[PIP] Loaded. Phase 6 ready - guided lessons via /scriptevent pip:lessons.");
   }, 20);
 }
 
