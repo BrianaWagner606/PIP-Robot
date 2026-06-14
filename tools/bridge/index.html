@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PIP — Code Editor</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css" />
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css" />
+<style>
+  :root { --bg:#0f1216; --panel:#171c22; --line:#222b33; --teal:#2bb3ad; --coral:#ff7f6b; --txt:#d7dee5; --dim:#7d8a97; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--txt); font-family: "Segoe UI", system-ui, sans-serif; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 14px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .3px; }
+  header h1 .bot { color: var(--teal); }
+  .spacer { flex: 1; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #555; display: inline-block; }
+  .dot.on { background: #41d17a; box-shadow: 0 0 8px #41d17a88; }
+  #status { font-size: 12px; color: var(--dim); display: flex; align-items: center; gap: 6px; }
+  button { font: inherit; font-size: 13px; border: 1px solid var(--line); background: #20272f; color: var(--txt); padding: 7px 14px; border-radius: 6px; cursor: pointer; }
+  button:hover { border-color: var(--teal); }
+  button.run { background: var(--teal); color: #04211f; border-color: var(--teal); font-weight: 600; }
+  button.stop { background: #2a1f1f; border-color: var(--coral); color: var(--coral); }
+  main { flex: 1; display: flex; min-height: 0; }
+  .editor-wrap { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .CodeMirror, #fallback { height: 100% !important; font-size: 15px; line-height: 1.5; }
+  #fallback { width: 100%; background: #11161b; color: var(--txt); border: none; padding: 12px; font-family: "Cascadia Code", Consolas, monospace; resize: none; }
+  aside { width: 38%; max-width: 460px; min-width: 280px; background: #0c0f13; border-left: 1px solid var(--line); display: flex; flex-direction: column; }
+  aside .head { padding: 8px 12px; font-size: 12px; color: var(--dim); border-bottom: 1px solid var(--line); text-transform: uppercase; letter-spacing: .6px; }
+  #console { flex: 1; overflow-y: auto; padding: 10px 12px; font-family: "Cascadia Code", Consolas, monospace; font-size: 13px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+  .l { display: block; }
+  .l.sent { color: var(--teal); }
+  .l.error { color: var(--coral); }
+  .l.done { color: #41d17a; }
+  .l.info { color: var(--dim); }
+  .l.log { color: var(--txt); }
+  .toolbar { display: flex; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--panel); }
+  .hint { padding: 8px 12px; font-size: 11px; color: var(--dim); border-top: 1px solid var(--line); }
+  .snippets { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  .snippets button { font-size: 11px; padding: 4px 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="bot">PIP</span> — Code Editor</h1>
+  <div class="spacer"></div>
+  <div id="status"><span class="dot" id="dot"></span><span id="statusText">connecting…</span></div>
+</header>
+<main>
+  <div class="editor-wrap">
+    <div class="snippets" id="snippets"></div>
+    <textarea id="fallback"></textarea>
+  </div>
+  <aside>
+    <div class="head">PIP output</div>
+    <div id="console"></div>
+    <div class="toolbar">
+      <button class="run" id="runBtn">▶ Run on PIP</button>
+      <button class="stop" id="stopBtn">■ Stop</button>
+      <button id="clearBtn">Clear log</button>
+    </div>
+    <div class="hint">Ctrl/Cmd+Enter runs · code runs on PIP in your dedicated-server world</div>
+  </aside>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/python/python.min.js"></script>
+<script>
+const STARTER = `# Write Python. PIP runs it in the game.
+# Moves:   pip.forward() turn() left() mine() up() down() place()
+# Sensors: pip.scan()  pip.blocked()  pip.scan_down()
+# Jobs:    pip.go_to_player()  pip.collect()
+
+for i in range(4):
+    pip.forward()
+    pip.forward()
+    pip.turn()
+`;
+
+const SNIPPETS = [
+  { name: "Square", code: "for i in range(4):\n    pip.forward()\n    pip.forward()\n    pip.turn()\n" },
+  { name: "Tunnel", code: "for i in range(8):\n    if pip.blocked():\n        pip.mine()\n    pip.forward()\n" },
+  { name: "Follow me", code: "while True:\n    pip.go_to_player()\n" },
+  { name: "Pick up", code: "while True:\n    pip.collect()\n" },
+];
+
+let cm = null;
+const fallback = document.getElementById("fallback");
+
+// Prefer the real CodeMirror editor; fall back to a styled textarea if the CDN
+// is unavailable (offline).
+if (window.CodeMirror) {
+  fallback.style.display = "none";
+  cm = CodeMirror(document.querySelector(".editor-wrap"), {
+    value: STARTER,
+    mode: "python",
+    theme: "material-darker",
+    lineNumbers: true,
+    indentUnit: 4,
+    tabSize: 4,
+    indentWithTabs: false,
+    extraKeys: {
+      "Ctrl-Enter": run,
+      "Cmd-Enter": run,
+      Tab: (cmi) => cmi.replaceSelection("    ")
+    }
+  });
+} else {
+  fallback.value = STARTER;
+}
+
+function getCode() { return cm ? cm.getValue() : fallback.value; }
+function setCode(v) { if (cm) { cm.setValue(v); cm.focus(); } else { fallback.value = v; fallback.focus(); } }
+
+// snippet buttons
+const snipWrap = document.getElementById("snippets");
+for (const s of SNIPPETS) {
+  const b = document.createElement("button");
+  b.textContent = s.name;
+  b.onclick = () => setCode(s.code);
+  snipWrap.appendChild(b);
+}
+
+const consoleEl = document.getElementById("console");
+function addLine(text, kind) {
+  const div = document.createElement("span");
+  div.className = "l " + (kind || "log");
+  div.textContent = text;
+  consoleEl.appendChild(div);
+  consoleEl.scrollTop = consoleEl.scrollHeight;
+}
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  return r.json();
+}
+
+async function run() {
+  const code = getCode();
+  if (!code.trim()) return;
+  try {
+    const res = await api("/api/submit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code })
+    });
+    if (!res.ok) addLine("(could not send: " + (res.error || "error") + ")", "error");
+  } catch {
+    addLine("(bridge unreachable — is server.js still running?)", "error");
+  }
+}
+
+async function stop() {
+  try { await api("/api/stop", { method: "POST" }); } catch {}
+}
+
+document.getElementById("runBtn").onclick = run;
+document.getElementById("stopBtn").onclick = stop;
+document.getElementById("clearBtn").onclick = () => { consoleEl.innerHTML = ""; };
+
+// poll output
+let lastSeq = 0;
+async function pollOutput() {
+  try {
+    const data = await api("/api/output?since=" + lastSeq);
+    for (const l of data.lines) { addLine(l.text, l.kind); lastSeq = l.seq; }
+  } catch {}
+}
+
+// poll connection status
+const dot = document.getElementById("dot");
+const statusText = document.getElementById("statusText");
+async function pollStatus() {
+  try {
+    const s = await api("/api/status");
+    dot.classList.toggle("on", !!s.connected);
+    statusText.textContent = s.connected ? "PIP connected" : "waiting for PIP…";
+  } catch {
+    dot.classList.remove("on");
+    statusText.textContent = "bridge offline";
+  }
+}
+
+setInterval(pollOutput, 600);
+setInterval(pollStatus, 1500);
+pollOutput();
+pollStatus();
+</script>
+</body>
+</html>

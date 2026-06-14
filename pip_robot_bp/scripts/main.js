@@ -105,6 +105,7 @@ let programPip = null;
 let programPlayer = null;
 let pendingInput;
 let moveCooldown = 0;
+let bridgeOutput = null; // set by the server build's bridge.js to mirror output
 
 const TICKS_PER_MOVE = 6;            // pace visible movement (~0.3s/step)
 const MAX_REQUESTS_PER_TICK = 64;    // resolve sensors fast, but cap per tick
@@ -384,7 +385,7 @@ function runPythonProgram(player, pip, source, opts = {}) {
     : { maxSteps: 50000, maxActions: 2000 };
   program = createProgram(source, {
     limits,
-    print: (text) => player.sendMessage(`§7${text}`),
+    print: (text) => { player.sendMessage(`§7${text}`); emit("log", text); },
     pipMethods: PIP_METHODS
   });
   programPip = pip;
@@ -395,6 +396,38 @@ function runPythonProgram(player, pip, source, opts = {}) {
   say(player, opts.forever
     ? "§aOn the job! Stop me anytime with §f/scriptevent pip:stop§a."
     : "§aRunning your code...");
+}
+
+// ---- Browser-IDE bridge hooks (only used by the server build's bridge.js) ----
+function emit(kind, text) {
+  if (bridgeOutput) {
+    try { bridgeOutput(kind, `${text}`); } catch { /* ignore */ }
+  }
+}
+export function setBridgeOutput(fn) {
+  bridgeOutput = typeof fn === "function" ? fn : null;
+}
+export function runBridgeProgram(source) {
+  const player = world.getAllPlayers()[0];
+  if (!player) {
+    emit("error", "No player in the world.");
+    return;
+  }
+  const pip = getNearestPip(player);
+  if (!pip) {
+    emit("error", "No PIP found — spawn one in-game with /scriptevent pip:spawn.");
+    return;
+  }
+  const src = `${source}`;
+  emit("log", "Running your code on PIP…");
+  runPythonProgram(player, pip, src, { forever: /while True:/.test(src) });
+}
+export function stopFromBridge() {
+  program = null;
+  if (programPip) {
+    setPipStatus(programPip, "idle");
+  }
+  emit("done", "Stopped.");
 }
 
 async function showCodeForm(player, pip, prefillCode, prefillName) {
@@ -797,6 +830,7 @@ function startExecutor() {
     if (!isUsable(programPip)) {
       program = null;
       say(programPlayer, "Lost track of PIP - program stopped.");
+      emit("error", "Lost track of PIP — program stopped.");
       return;
     }
     moveCooldown += 1;
@@ -819,6 +853,7 @@ function startExecutor() {
         program = null;
         setPipStatus(programPip, "error");
         say(programPlayer, `§cError: ${error}`);
+        emit("error", `${error}`);
         return;
       }
 
@@ -827,6 +862,7 @@ function startExecutor() {
         program = null;
         setPipStatus(p, "error");
         say(programPlayer, `§cError: ${res.error}`);
+        emit("error", `${res.error}`);
         return;
       }
       if (res.done) {
@@ -834,6 +870,7 @@ function startExecutor() {
         program = null;
         setPipStatus(p, "idle");
         say(programPlayer, "§aProgram finished!");
+        emit("done", "Program finished.");
         return;
       }
 
