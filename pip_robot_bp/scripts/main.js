@@ -561,6 +561,233 @@ async function openRecipeDetail(player, pip, index) {
   }
 }
 
+// ============================================================
+//  Tap-to-build: assemble real Python by tapping (no typing)
+// ============================================================
+// A program is a list of { indent, text } lines. Loops/ifs raise the indent;
+// "End block" lowers it. We generate real Python from it and run it as usual.
+const builderByPlayer = new Map(); // player.id -> { lines, indent, history }
+
+function newBuild() {
+  return { lines: [], indent: 0, history: [] };
+}
+function getBuild(player) {
+  let s = builderByPlayer.get(player.id);
+  if (!s) {
+    s = newBuild();
+    builderByPlayer.set(player.id, s);
+  }
+  return s;
+}
+function buildAddAction(state, text) {
+  state.lines.push({ indent: state.indent, text });
+  state.history.push("line");
+}
+function buildAddHeader(state, text) {
+  state.lines.push({ indent: state.indent, text });
+  state.indent += 1;
+  state.history.push("header");
+}
+function buildEndBlock(state) {
+  if (state.indent > 0) {
+    state.indent -= 1;
+    state.history.push("dedent");
+  }
+}
+function buildUndo(state) {
+  const h = state.history.pop();
+  if (h === "line") {
+    state.lines.pop();
+  } else if (h === "header") {
+    state.lines.pop();
+    state.indent = Math.max(0, state.indent - 1);
+  } else if (h === "dedent") {
+    state.indent += 1;
+  }
+}
+// Real Python out of the line list. Empty blocks get a `pass` so it always parses.
+function buildToCode(state) {
+  const out = [];
+  for (let i = 0; i < state.lines.length; i += 1) {
+    out.push(state.lines[i]);
+    if (state.lines[i].text.endsWith(":")) {
+      const next = state.lines[i + 1];
+      if (!next || next.indent <= state.lines[i].indent) {
+        out.push({ indent: state.lines[i].indent + 1, text: "pass" });
+      }
+    }
+  }
+  return out.map((l) => "  ".repeat(l.indent) + l.text).join("\n");
+}
+function buildPreview(state) {
+  if (!state.lines.length) {
+    return "§7(empty — tap \"Add a step\" to begin)";
+  }
+  return state.lines
+    .map((l, i) => `§8${String(i + 1).padStart(2, " ")}  §f${"  ".repeat(l.indent)}${l.text}`)
+    .join("\n");
+}
+
+const STEP_ACTIONS = [
+  { label: "Move forward", text: "pip.forward()" },
+  { label: "Turn right", text: "pip.turn()" },
+  { label: "Turn left", text: "pip.left()" },
+  { label: "Mine ahead", text: "pip.mine()" },
+  { label: "Go up", text: "pip.up()" },
+  { label: "Go down", text: "pip.down()" },
+  { label: "Place block", text: "pip.place()" },
+  { label: "Step toward me (follow)", text: "pip.go_to_player()" },
+  { label: "Collect nearby items", text: "pip.collect()" }
+];
+const REPEAT_CHOICES = ["2", "3", "4", "5", "6", "8", "10", "12", "16", "20"];
+
+async function openBuilder(player, pip) {
+  const state = getBuild(player);
+  const where = state.indent > 0 ? `   §7(inside a block — indent ${state.indent})` : "";
+  const form = new ActionFormData()
+    .title("PIP — Build a program")
+    .body(`§8─── your program ───\n${buildPreview(state)}\n§8──────────────────${where}`)
+    .button("§2+ Add a step")
+    .button("+ Add a loop / if")
+    .button("End block (go back out)")
+    .button("§2> RUN IT")
+    .button("Save as program")
+    .button("Undo last")
+    .button("Clear all")
+    .button("§8Close");
+  const res = await showForm(player, form);
+  if (!res || res.canceled) {
+    return;
+  }
+  switch (res.selection) {
+    case 0:
+      await openAddStep(player, pip);
+      break;
+    case 1:
+      await openAddBlock(player, pip);
+      break;
+    case 2:
+      buildEndBlock(state);
+      await openBuilder(player, pip);
+      break;
+    case 3: {
+      const code = buildToCode(state);
+      if (!code) {
+        say(player, "Nothing to run yet — add some steps first.");
+        await openBuilder(player, pip);
+        return;
+      }
+      player.sendMessage("§8─── Python ───\n§7" + code);
+      lastCodeByPlayer.set(player.id, code);
+      runPythonProgram(player, pip, code, { forever: /while True:/.test(code) });
+      break;
+    }
+    case 4:
+      await saveBuild(player, pip);
+      break;
+    case 5:
+      buildUndo(state);
+      await openBuilder(player, pip);
+      break;
+    case 6:
+      builderByPlayer.set(player.id, newBuild());
+      await openBuilder(player, pip);
+      break;
+    default:
+      break; // Close
+  }
+}
+
+async function openAddStep(player, pip) {
+  const form = new ActionFormData()
+    .title("Add a step")
+    .body("Tap a step to add it to your program.");
+  for (const a of STEP_ACTIONS) {
+    form.button(a.label);
+  }
+  form.button("§8Back");
+  const res = await showForm(player, form);
+  if (!res || res.canceled) {
+    await openBuilder(player, pip);
+    return;
+  }
+  const a = STEP_ACTIONS[res.selection];
+  if (a) {
+    buildAddAction(getBuild(player), a.text);
+  }
+  await openBuilder(player, pip);
+}
+
+async function openAddBlock(player, pip) {
+  const form = new ActionFormData()
+    .title("Add a loop / if")
+    .body("These start a block. The steps you add next go §oinside§r it (indented). Tap §fEnd block§r when you're done with the inside.")
+    .button("Repeat N times")
+    .button("Repeat forever")
+    .button("If path is blocked")
+    .button("If nothing below me")
+    .button("§8Back");
+  const res = await showForm(player, form);
+  if (!res || res.canceled) {
+    await openBuilder(player, pip);
+    return;
+  }
+  const state = getBuild(player);
+  if (res.selection === 0) {
+    await openRepeatCount(player, pip);
+    return;
+  }
+  if (res.selection === 1) {
+    buildAddHeader(state, "while True:");
+  } else if (res.selection === 2) {
+    buildAddHeader(state, "if pip.blocked():");
+  } else if (res.selection === 3) {
+    buildAddHeader(state, "if pip.scan_down() == 'air':");
+  }
+  await openBuilder(player, pip);
+}
+
+async function openRepeatCount(player, pip) {
+  const form = new ActionFormData()
+    .title("Repeat how many times?")
+    .body("Tap a number.");
+  for (const n of REPEAT_CHOICES) {
+    form.button(n);
+  }
+  form.button("§8Back");
+  const res = await showForm(player, form);
+  if (!res || res.canceled || res.selection >= REPEAT_CHOICES.length) {
+    await openBuilder(player, pip);
+    return;
+  }
+  buildAddHeader(getBuild(player), `for i in range(${REPEAT_CHOICES[res.selection]}):`);
+  await openBuilder(player, pip);
+}
+
+async function saveBuild(player, pip) {
+  const code = buildToCode(getBuild(player));
+  if (!code) {
+    say(player, "Nothing to save yet.");
+    await openBuilder(player, pip);
+    return;
+  }
+  const form = new ModalFormData()
+    .title("Save program")
+    .textField("Name this program", "e.g. patrol", { defaultValue: "" });
+  const res = await showForm(player, form);
+  if (!res || res.canceled) {
+    await openBuilder(player, pip);
+    return;
+  }
+  const name = `${res.formValues?.[0] ?? ""}`.trim();
+  if (name) {
+    say(player, saveProgram(player, name, code)
+      ? `Saved as §f${name}§r — run it anytime from §a/scriptevent pip:menu§r.`
+      : "§cToo many saved programs — delete one first.");
+  }
+  await openBuilder(player, pip);
+}
+
 // ---- Tick-based executor: one action every few ticks ----
 function startExecutor() {
   system.runInterval(() => {
@@ -789,13 +1016,14 @@ async function openLesson(player, pip, index) {
 }
 
 function helpText(player) {
-  say(player, "§dNew here? Try the guided lessons: §a/scriptevent pip:lessons");
+  say(player, "§dBuild a program by tapping (no typing!): §a/scriptevent pip:build");
   say(player, "§dWant me to do a job? §a/scriptevent pip:recipes §7(follow you, pick up items…)");
-  say(player, "Ways to program me:");
-  player.sendMessage("§f1) Type Python: §a/scriptevent pip:code §7(add a name to save it)");
-  player.sendMessage("§7   e.g. §ffor i in range(4): pip.forward(); pip.turn()");
-  player.sendMessage("§f2) Saved programs: §a/scriptevent pip:menu §7(run / edit / delete)");
-  player.sendMessage("§f3) Stack concrete, look at the bottom, §a/scriptevent pip:run");
+  say(player, "§dNew to code? Guided lessons: §a/scriptevent pip:lessons");
+  say(player, "More ways to program me:");
+  player.sendMessage("§f1) Tap-to-build (easiest): §a/scriptevent pip:build");
+  player.sendMessage("§f2) Type Python: §a/scriptevent pip:code §7(add a name to save it)");
+  player.sendMessage("§f3) Saved programs: §a/scriptevent pip:menu §7(run / edit / delete)");
+  player.sendMessage("§f4) Stack concrete, look at the bottom, §a/scriptevent pip:run");
   player.sendMessage("§a lime§7=forward §e yellow§7=turn §c red§7=mine §b lt-blue§7=up §9 blue§7=down §6 orange§7=place");
   player.sendMessage("§7Sensors: §fpip.scan()§7 (block ahead), §fpip.blocked()§7, §fpip.scan_down()§7 — e.g. §fif pip.blocked(): pip.mine()");
 }
@@ -805,7 +1033,7 @@ function setup() {
     if (!event.initialSpawn) {
       return;
     }
-    say(event.player, "Spawn me: §a/scriptevent pip:spawn§r. Jobs: §apip:recipes§r · Lessons: §apip:lessons§r · Write code: §apip:code§r · Help: §apip:help");
+    say(event.player, "Spawn me: §a/scriptevent pip:spawn§r. Build code by tapping: §apip:build§r · Jobs: §apip:recipes§r · Lessons: §apip:lessons§r · Help: §apip:help");
   });
 
   system.afterEvents.scriptEventReceive.subscribe((event) => {
@@ -830,7 +1058,7 @@ function setup() {
       try {
         const pip = player.dimension.spawnEntity(PIP_TYPE, { x: c.x + 0.5, y: player.location.y, z: c.z + 1.5 });
         setHeading(pip, 0);
-        say(player, "Spawned! Give me a job: §a/scriptevent pip:recipes§r (try \"Follow me\"), or learn with §apip:lessons§r.");
+        say(player, "Spawned! Build code by tapping: §a/scriptevent pip:build§r · give me a job: §apip:recipes§r (try \"Follow me\").");
       } catch (error) {
         say(player, `Couldn't spawn me: ${error}`);
       }
@@ -840,6 +1068,11 @@ function setup() {
     const pip = getNearestPip(player);
     if (!pip) {
       say(player, "No PIP nearby - run §a/scriptevent pip:spawn§r first.");
+      return;
+    }
+
+    if (id === "pip:build") {
+      system.run(() => { openBuilder(player, pip).catch((err) => player.sendMessage(`§c[PIP] couldn't open the menu: ${err}`)); });
       return;
     }
 
