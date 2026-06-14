@@ -19,9 +19,12 @@ function Find-Bds {
     $saved = (Get-Content $cfg -Raw).Trim()
     if (Test-Path (Join-Path $saved 'bedrock_server.exe')) { return $saved }
   }
-  # default guess: the known MinecraftBDS folder
-  $guess = "C:\Users\bjw25\OneDrive\Desktop\MinecraftBDS"
-  if (Test-Path (Join-Path $guess 'bedrock_server.exe')) { return $guess }
+  # default guesses: the known MinecraftBDS locations
+  foreach ($guess in @(
+      "C:\Users\bjw25\OneDrive\Desktop\Projects\MinecraftBDS",
+      "C:\Users\bjw25\OneDrive\Desktop\MinecraftBDS")) {
+    if (Test-Path (Join-Path $guess 'bedrock_server.exe')) { return $guess }
+  }
   return $null
 }
 

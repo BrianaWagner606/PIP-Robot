@@ -13,7 +13,7 @@
 #   -WorldName "PIP"                (the new world to create for PIP)
 # ============================================================
 param(
-  [string]$BdsPath = "C:\Users\bjw25\OneDrive\Desktop\MinecraftBDS",
+  [string]$BdsPath = "C:\Users\bjw25\OneDrive\Desktop\Projects\MinecraftBDS",
   [string]$WorldName = "PIP",
   [switch]$Activate
 )
