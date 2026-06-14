@@ -15,6 +15,16 @@ keep a small local "bridge" program running.
  └──────────────┘  output └──────────────┘  result └──────────────┘
 ```
 
+## Easiest: one-click launcher
+
+Double-click **`start-pip.bat`** in the project root. It refreshes PIP on your
+server, switches the server to the PIP world, starts the editor bridge, opens
+the browser, and runs the server — then switches the world **back** when you
+type `stop`, so your Study Quiz world is untouched. First run asks once for your
+server folder and remembers it.
+
+The manual steps below explain what that launcher does under the hood.
+
 ## One-time setup
 
 1. **Build the server packs**
