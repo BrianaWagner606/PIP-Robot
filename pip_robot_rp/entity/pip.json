@@ -1,0 +1,13 @@
+{
+  "format_version": "1.10.0",
+  "minecraft:client_entity": {
+    "description": {
+      "identifier": "pip:robot",
+      "materials": { "default": "entity_alphatest" },
+      "textures": { "default": "textures/entity/pip" },
+      "geometry": { "default": "geometry.pip" },
+      "render_controllers": ["controller.render.default"],
+      "spawn_egg": { "base_color": "#2bb3ad", "overlay_color": "#ff7f6b" }
+    }
+  }
+}
