@@ -1,24 +1,23 @@
 // ============================================================
 //  PIP — Programmable Python Robot  ·  Behavior Pack entry
 // ============================================================
-// Phase 1: PIP is a real entity you can spawn, move, turn, and
-// dig with, driven by debug commands. No "Python" yet - this just
-// proves the robot acts. The block editor + interpreter come next.
+// Phase 2: build a program out of colored blocks, and PIP runs it
+// one action per tick (a real action queue). It also prints the
+// equivalent Python - the bridge to the real interpreter (Phase 3).
 //
-// Debug commands (run in chat):
-//   /scriptevent pip:spawn     - spawn PIP in front of you
-//   /scriptevent pip:forward   - step PIP one block the way it faces
-//   /scriptevent pip:turn      - turn PIP 90 degrees
-//   /scriptevent pip:mine      - PIP breaks the block in front of it
-//   /scriptevent pip:come      - teleport PIP to you
+// Build a program: stack colored concrete in a column, bottom = first step:
+//   lime   = forward      yellow = turn        red    = mine
+//   lt blue= up           blue   = down        orange = place
+// Then LOOK at the bottom block and run:  /scriptevent pip:run
+//
+// Also (debug):  pip:spawn  pip:forward  pip:turn  pip:mine  pip:come  pip:help
 // ============================================================
 
 import { system, world } from "@minecraft/server";
 
 const PIP_TYPE = "pip:robot";
 
-// Four grid headings: which way is "forward" and the matching yaw.
-//   0 = south (+Z), 1 = west (-X), 2 = north (-Z), 3 = east (+X)
+// 0 = south (+Z), 1 = west (-X), 2 = north (-Z), 3 = east (+X)
 const HEADINGS = [
   { dx: 0, dz: 1, yaw: 0 },
   { dx: -1, dz: 0, yaw: 90 },
@@ -26,6 +25,45 @@ const HEADINGS = [
   { dx: 1, dz: 0, yaw: 270 }
 ];
 
+// Which block means which instruction, and the Python it represents.
+const BLOCK_ACTIONS = {
+  "minecraft:lime_concrete": { action: "forward", py: "pip.forward()" },
+  "minecraft:yellow_concrete": { action: "turn", py: "pip.turn()" },
+  "minecraft:red_concrete": { action: "mine", py: "pip.mine()" },
+  "minecraft:light_blue_concrete": { action: "up", py: "pip.up()" },
+  "minecraft:blue_concrete": { action: "down", py: "pip.down()" },
+  "minecraft:orange_concrete": { action: "place", py: "pip.place()" }
+};
+
+const MAX_PROGRAM = 100;
+const TICKS_PER_ACTION = 6; // ~0.3s per step, so you can watch it run
+
+// ---- A single running program (MVP: one at a time) ----
+const queue = [];
+let activePip = null;
+let activePlayer = null;
+let tickCounter = 0;
+
+function isUsable(entity) {
+  if (!entity) {
+    return false;
+  }
+  if (typeof entity.isValid === "function") {
+    return entity.isValid();
+  }
+  if (typeof entity.isValid === "boolean") {
+    return entity.isValid;
+  }
+  return true;
+}
+
+function say(player, message) {
+  if (player) {
+    player.sendMessage(`§b[PIP]§r ${message}`);
+  }
+}
+
+// ---- Robot API (the same calls the interpreter will drive in Phase 3) ----
 function getNearestPip(fromEntity) {
   const list = fromEntity.dimension.getEntities({
     type: PIP_TYPE,
@@ -47,11 +85,10 @@ function setHeading(pip, heading) {
   try {
     pip.setRotation({ x: 0, y: HEADINGS[h].yaw });
   } catch {
-    /* setRotation may not be available on some builds */
+    /* ignore */
   }
 }
 
-// PIP's current block cell (floored x/z, kept at its own y).
 function pipCell(pip) {
   const loc = pip.location;
   return { x: Math.floor(loc.x), y: Math.floor(loc.y), z: Math.floor(loc.z) };
@@ -59,29 +96,115 @@ function pipCell(pip) {
 
 function stepForward(pip) {
   const h = HEADINGS[getHeading(pip)];
-  const cell = pipCell(pip);
-  pip.teleport(
-    { x: cell.x + 0.5 + h.dx, y: pip.location.y, z: cell.z + 0.5 + h.dz },
-    { dimension: pip.dimension, keepVelocity: false }
-  );
+  const c = pipCell(pip);
+  pip.teleport({ x: c.x + 0.5 + h.dx, y: pip.location.y, z: c.z + 0.5 + h.dz }, { dimension: pip.dimension });
+}
+
+function moveVertical(pip, dy) {
+  pip.teleport({ x: pip.location.x, y: pip.location.y + dy, z: pip.location.z }, { dimension: pip.dimension });
+}
+
+function blockAhead(pip) {
+  const h = HEADINGS[getHeading(pip)];
+  const c = pipCell(pip);
+  return pip.dimension.getBlock({ x: c.x + h.dx, y: c.y, z: c.z + h.dz });
 }
 
 function mineForward(pip) {
-  const h = HEADINGS[getHeading(pip)];
-  const cell = pipCell(pip);
-  const target = { x: cell.x + h.dx, y: cell.y, z: cell.z + h.dz };
-  const block = pip.dimension.getBlock(target);
-  if (block && !block.isAir) {
-    block.setType("minecraft:air");
-    return true;
+  const b = blockAhead(pip);
+  if (b && !b.isAir) {
+    b.setType("minecraft:air");
   }
-  return false;
 }
 
-function say(player, message) {
-  if (player) {
-    player.sendMessage(`§b[PIP]§r ${message}`);
+function placeForward(pip) {
+  const b = blockAhead(pip);
+  if (b && b.isAir) {
+    b.setType("minecraft:cobblestone");
   }
+}
+
+function performAction(pip, action) {
+  switch (action) {
+    case "forward": stepForward(pip); break;
+    case "turn": setHeading(pip, getHeading(pip) + 1); break;
+    case "mine": mineForward(pip); break;
+    case "up": moveVertical(pip, 1); break;
+    case "down": moveVertical(pip, -1); break;
+    case "place": placeForward(pip); break;
+    default: break;
+  }
+}
+
+// ---- Read a program: a column of instruction blocks, bottom -> top ----
+function readProgram(bottomBlock) {
+  const dim = bottomBlock.dimension;
+  const base = bottomBlock.location;
+  const steps = [];
+  for (let i = 0; i < MAX_PROGRAM; i += 1) {
+    const block = dim.getBlock({ x: base.x, y: base.y + i, z: base.z });
+    if (!block) {
+      break;
+    }
+    const entry = BLOCK_ACTIONS[block.typeId];
+    if (!entry) {
+      break; // first non-instruction block (or air) ends the program
+    }
+    steps.push(entry);
+  }
+  return steps;
+}
+
+function startProgram(player, pip, steps) {
+  queue.length = 0;
+  for (const step of steps) {
+    queue.push(step.action);
+  }
+  activePip = pip;
+  activePlayer = player;
+  tickCounter = 0;
+
+  say(player, `Running your program (${steps.length} steps):`);
+  player.sendMessage("§8--- equivalent Python ---");
+  player.sendMessage("§7" + steps.map((s) => s.py).join("\n§7"));
+}
+
+// ---- Tick-based executor: one action every few ticks ----
+function startExecutor() {
+  system.runInterval(() => {
+    if (queue.length === 0) {
+      return;
+    }
+    tickCounter += 1;
+    if (tickCounter < TICKS_PER_ACTION) {
+      return;
+    }
+    tickCounter = 0;
+
+    if (!isUsable(activePip)) {
+      queue.length = 0;
+      say(activePlayer, "Lost track of PIP - program stopped.");
+      return;
+    }
+
+    const action = queue.shift();
+    try {
+      performAction(activePip, action);
+    } catch {
+      /* keep going; a single failed step shouldn't crash the run */
+    }
+
+    if (queue.length === 0) {
+      say(activePlayer, "§aProgram finished!");
+    }
+  }, 1);
+}
+
+function helpText(player) {
+  say(player, "Build a program by stacking concrete (bottom = first step):");
+  player.sendMessage("§a lime§7=forward  §e yellow§7=turn  §c red§7=mine");
+  player.sendMessage("§b lt-blue§7=up  §9 blue§7=down  §6 orange§7=place");
+  player.sendMessage("§7Then LOOK at the bottom block and run §a/scriptevent pip:run");
 }
 
 function setup() {
@@ -89,7 +212,7 @@ function setup() {
     if (!event.initialSpawn) {
       return;
     }
-    say(event.player, "Hi! Spawn me with §a/scriptevent pip:spawn§r, then try pip:forward, pip:turn, pip:mine.");
+    say(event.player, "Spawn me: §a/scriptevent pip:spawn§r. Program help: §a/scriptevent pip:help");
   });
 
   system.afterEvents.scriptEventReceive.subscribe((event) => {
@@ -104,13 +227,17 @@ function setup() {
       return;
     }
 
+    if (id === "pip:help") {
+      helpText(player);
+      return;
+    }
+
     if (id === "pip:spawn") {
-      const cell = pipCell(player);
-      const front = { x: cell.x + 0.5, y: player.location.y, z: cell.z + 1.5 };
+      const c = pipCell(player);
       try {
-        const pip = player.dimension.spawnEntity(PIP_TYPE, front);
+        const pip = player.dimension.spawnEntity(PIP_TYPE, { x: c.x + 0.5, y: player.location.y, z: c.z + 1.5 });
         setHeading(pip, 0);
-        say(player, "Spawned! I'm ready for commands.");
+        say(player, "Spawned! Stack some blocks and run pip:run, or try pip:forward.");
       } catch (error) {
         say(player, `Couldn't spawn me: ${error}`);
       }
@@ -123,21 +250,40 @@ function setup() {
       return;
     }
 
-    if (id === "pip:forward") {
+    if (id === "pip:run") {
+      const hit = player.getBlockFromViewDirection({ maxDistance: 8 });
+      const block = hit?.block;
+      if (!block || !BLOCK_ACTIONS[block.typeId]) {
+        say(player, "Look at the §obottom§r instruction block of your column, then run pip:run.");
+        return;
+      }
+      const steps = readProgram(block);
+      if (steps.length === 0) {
+        say(player, "That column has no instructions.");
+        return;
+      }
+      startProgram(player, pip, steps);
+    } else if (id === "pip:stop") {
+      queue.length = 0;
+      say(player, "Stopped.");
+    } else if (id === "pip:forward") {
       stepForward(pip);
     } else if (id === "pip:turn") {
       setHeading(pip, getHeading(pip) + 1);
       say(player, "Turned.");
     } else if (id === "pip:mine") {
-      say(player, mineForward(pip) ? "Mined the block ahead." : "Nothing to mine ahead.");
+      mineForward(pip);
+      say(player, "Mined ahead.");
     } else if (id === "pip:come") {
       pip.teleport(player.location, { dimension: player.dimension });
       say(player, "Coming to you!");
     }
   });
 
+  startExecutor();
+
   system.runTimeout(() => {
-    console.warn("[PIP] Loaded. Phase 1 ready - spawn with /scriptevent pip:spawn.");
+    console.warn("[PIP] Loaded. Phase 2 ready - stack blocks, look at the bottom, /scriptevent pip:run.");
   }, 20);
 }
 
