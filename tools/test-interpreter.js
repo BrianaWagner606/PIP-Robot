@@ -82,5 +82,37 @@ errs("division by zero", "x = 1 / 0");
 
 oks("comment + blank lines", "# a program\n\npip.forward()\n\n# done\npip.turn()");
 
+// ---- sensors (live values fed back into the program) ----
+function runSensors(src, sensors) {
+  const actions = [];
+  const api = {
+    pip: {
+      forward: () => actions.push("F"),
+      turn: () => actions.push("R"),
+      left: () => actions.push("L"),
+      mine: () => actions.push("M"),
+      up: () => actions.push("U"),
+      down: () => actions.push("D"),
+      place: () => actions.push("P"),
+      ...sensors
+    },
+    print: () => {}
+  };
+  const res = runPython(src, api, { maxSteps: 200000, maxActions: 8000 });
+  return { res, actions: actions.join("") };
+}
+function eqs(name, src, sensors, want) {
+  const got = runSensors(src, sensors).actions;
+  if (got === want) { pass += 1; console.log("ok   ", name); }
+  else { fail += 1; console.log("FAIL ", name, "\n      got ", JSON.stringify(got), "want", JSON.stringify(want)); }
+}
+
+eqs("scan == triggers mine", "if pip.scan() == 'stone': pip.mine()", { scan: () => "stone" }, "M");
+eqs("scan != takes else", "if pip.scan() == 'air':\n  pip.forward()\nelse:\n  pip.mine()", { scan: () => "stone" }, "M");
+eqs("blocked? dig else step", "if pip.blocked():\n  pip.mine()\nelse:\n  pip.forward()", { blocked: () => false }, "F");
+// dig forward while blocked: sensor returns true 3 times then false
+eqs("while sensor loop", "while pip.blocked():\n  pip.mine()\n  pip.forward()",
+  (() => { let n = 0; return { blocked: () => (n++ < 3) }; })(), "MFMFMF");
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

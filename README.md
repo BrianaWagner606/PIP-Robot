@@ -4,11 +4,11 @@ A Minecraft **Bedrock** add-on where you program a cute robot named **PIP** in
 Python-style code — *in the game* — learning to code by teaching PIP to mine,
 build, farm, and explore.
 
-> **Status:** Phase 4 — program PIP in **real Python**, and **save/load** your
-> programs by name. A small Python interpreter (lexer → parser → evaluator),
-> written from scratch in JavaScript, runs in-game and drives PIP (variables,
-> `for`/`while`, `if/elif/else`, functions, lists, …). PIP shows run/error
-> status on its name display. Up next: sensors + auto-graded lessons
+> **Status:** Phase 5 — program PIP in **real Python** that **reacts to the
+> world**. A from-scratch interpreter (lexer → parser → a generator-based
+> evaluator) runs *live*: `if pip.blocked(): pip.mine()` reads the actual block
+> in front of PIP at that moment. Save/load named programs; PIP shows run/error
+> status. 37 interpreter unit tests. Up next: auto-graded lessons
 > (see [BLUEPRINT.md](BLUEPRINT.md)).
 
 ---

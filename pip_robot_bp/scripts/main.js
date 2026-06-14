@@ -1,21 +1,22 @@
 // ============================================================
 //  PIP — Programmable Python Robot  ·  Behavior Pack entry
 // ============================================================
-// Phase 2: build a program out of colored blocks, and PIP runs it
-// one action per tick (a real action queue). It also prints the
-// equivalent Python - the bridge to the real interpreter (Phase 3).
+// Drives PIP from the Python interpreter (interpreter.js). The interpreter is a
+// generator that yields each robot call; this file performs it against the live
+// world and paces movement so you can watch it. Sensors (pip.scan/blocked) read
+// the real world mid-run.
 //
-// Build a program: stack colored concrete in a column, bottom = first step:
-//   lime   = forward      yellow = turn        red    = mine
-//   lt blue= up           blue   = down        orange = place
-// Then LOOK at the bottom block and run:  /scriptevent pip:run
-//
-// Also (debug):  pip:spawn  pip:forward  pip:turn  pip:mine  pip:come  pip:help
+// Program PIP:
+//   /scriptevent pip:code   - write Python (optionally name it to save)
+//   /scriptevent pip:menu   - run / edit / delete saved programs
+//   /scriptevent pip:run    - look at the bottom of a colored-block column
+//   lime=forward yellow=turn red=mine lt-blue=up blue=down orange=place
+// Debug: pip:spawn  pip:forward  pip:turn  pip:mine  pip:come  pip:stop  pip:help
 // ============================================================
 
 import { system, world } from "@minecraft/server";
 import { ActionFormData, ModalFormData } from "@minecraft/server-ui";
-import { runPython } from "./interpreter.js";
+import { createProgram } from "./interpreter.js";
 
 const PIP_TYPE = "pip:robot";
 
@@ -98,11 +99,22 @@ const BLOCK_ACTIONS = {
 const MAX_PROGRAM = 100;
 const TICKS_PER_ACTION = 6; // ~0.3s per step, so you can watch it run
 
-// ---- A single running program (MVP: one at a time) ----
-const queue = [];
-let activePip = null;
-let activePlayer = null;
-let tickCounter = 0;
+// ---- One running program at a time: the live interpreter stepper ----
+let program = null;
+let programPip = null;
+let programPlayer = null;
+let pendingInput;
+let moveCooldown = 0;
+
+const TICKS_PER_MOVE = 6;            // pace visible movement (~0.3s/step)
+const MAX_REQUESTS_PER_TICK = 64;    // resolve sensors fast, but cap per tick
+
+// What the Python code is allowed to call on `pip`. Sensors return values.
+const PIP_METHODS = new Set([
+  "forward", "turn", "right", "left", "mine", "up", "down", "place",
+  "scan", "scan_down", "scan_up", "blocked"
+]);
+const MOVEMENTS = new Set(["forward", "turn", "right", "left", "mine", "up", "down", "place"]);
 
 function isUsable(entity) {
   if (!entity) {
@@ -197,6 +209,36 @@ function performAction(pip, action) {
   }
 }
 
+// ---- Sensors: read the live world and return a value to the program ----
+function shortId(block) {
+  if (!block) return "air";
+  return `${block.typeId}`.replace(/^minecraft:/, "");
+}
+
+function performPipRequest(pip, name, args) {
+  switch (name) {
+    case "forward": case "turn": case "right": case "left":
+    case "mine": case "up": case "down": case "place":
+      performAction(pip, name === "right" ? "turn" : name);
+      return undefined;
+    case "scan": return shortId(blockAhead(pip));
+    case "scan_down": {
+      const c = pipCell(pip);
+      return shortId(pip.dimension.getBlock({ x: c.x, y: c.y - 1, z: c.z }));
+    }
+    case "scan_up": {
+      const c = pipCell(pip);
+      return shortId(pip.dimension.getBlock({ x: c.x, y: c.y + 1, z: c.z }));
+    }
+    case "blocked": {
+      const b = blockAhead(pip);
+      return Boolean(b && !b.isAir);
+    }
+    default:
+      return undefined;
+  }
+}
+
 // ---- Read a program: a column of instruction blocks, bottom -> top ----
 function readProgram(bottomBlock) {
   const dim = bottomBlock.dimension;
@@ -217,57 +259,26 @@ function readProgram(bottomBlock) {
 }
 
 function startProgram(player, pip, steps) {
-  queue.length = 0;
-  for (const step of steps) {
-    queue.push(step.action);
-  }
-  activePip = pip;
-  activePlayer = player;
-  tickCounter = 0;
-  setPipStatus(pip, "run");
-
-  say(player, `Running your program (${steps.length} steps):`);
+  // Turn the placed blocks into Python and run it through the same interpreter.
+  say(player, `Running your blocks (${steps.length} steps):`);
   player.sendMessage("§8--- equivalent Python ---");
   player.sendMessage("§7" + steps.map((s) => s.py).join("\n§7"));
+  runPythonProgram(player, pip, steps.map((s) => s.py).join("\n"));
 }
 
-// ---- Run real Python: interpret -> action list -> play through the queue ----
+// ---- Run real Python LIVE: the interpreter steps against the real world ----
 function runPythonProgram(player, pip, source) {
-  const actionList = [];
-  const api = {
-    pip: {
-      forward: () => actionList.push("forward"),
-      turn: () => actionList.push("turn"),
-      right: () => actionList.push("turn"),
-      left: () => actionList.push("left"),
-      mine: () => actionList.push("mine"),
-      up: () => actionList.push("up"),
-      down: () => actionList.push("down"),
-      place: () => actionList.push("place")
-    },
-    print: (text) => player.sendMessage(`§7${text}`)
-  };
-
-  const result = runPython(source, api, { maxSteps: 50000, maxActions: 500 });
-  if (!result.ok) {
-    setPipStatus(pip, "error");
-    say(player, `§cOops: ${result.error}`);
-    return;
-  }
-  if (actionList.length === 0) {
-    say(player, "Ran your code - but it didn't move me. Try pip.forward()!");
-    return;
-  }
-
-  queue.length = 0;
-  for (const a of actionList) {
-    queue.push(a);
-  }
-  activePip = pip;
-  activePlayer = player;
-  tickCounter = 0;
+  program = createProgram(source, {
+    limits: { maxSteps: 50000, maxActions: 2000 },
+    print: (text) => player.sendMessage(`§7${text}`),
+    pipMethods: PIP_METHODS
+  });
+  programPip = pip;
+  programPlayer = player;
+  pendingInput = undefined;
+  moveCooldown = 0;
   setPipStatus(pip, "run");
-  say(player, `§aRunning your Python (${actionList.length} steps)...`);
+  say(player, "§aRunning your code...");
 }
 
 async function showCodeForm(player, pip, prefillCode, prefillName) {
@@ -275,7 +286,7 @@ async function showCodeForm(player, pip, prefillCode, prefillName) {
   const form = new ModalFormData()
     .title("PIP — write Python")
     .textField(
-      "Code: pip.forward() turn() left() mine() up() down() place()\nUse for / if / while / def. Separate steps with ; or new lines.",
+      "Moves: pip.forward/turn/left/mine/up/down/place. Sensors: pip.scan(), pip.blocked(), pip.scan_down().\nUse for / if / while / def. Separate steps with ; or new lines.",
       "type Python here",
       code0
     )
@@ -358,31 +369,58 @@ async function openProgramActions(player, pip, name) {
 // ---- Tick-based executor: one action every few ticks ----
 function startExecutor() {
   system.runInterval(() => {
-    if (queue.length === 0) {
+    if (!program) {
       return;
     }
-    tickCounter += 1;
-    if (tickCounter < TICKS_PER_ACTION) {
+    if (!isUsable(programPip)) {
+      program = null;
+      say(programPlayer, "Lost track of PIP - program stopped.");
       return;
     }
-    tickCounter = 0;
-
-    if (!isUsable(activePip)) {
-      queue.length = 0;
-      say(activePlayer, "Lost track of PIP - program stopped.");
+    moveCooldown += 1;
+    if (moveCooldown < TICKS_PER_MOVE) {
       return;
     }
 
-    const action = queue.shift();
-    try {
-      performAction(activePip, action);
-    } catch {
-      /* keep going; a single failed step shouldn't crash the run */
-    }
+    // Pump the interpreter: resolve sensors immediately, pace one movement.
+    let count = 0;
+    for (;;) {
+      if (count >= MAX_REQUESTS_PER_TICK) {
+        return; // resume next tick (prevents a sensor-only loop hogging a tick)
+      }
+      count += 1;
 
-    if (queue.length === 0) {
-      setPipStatus(activePip, "idle");
-      say(activePlayer, "§aProgram finished!");
+      let res;
+      try {
+        res = program.next(pendingInput);
+      } catch (error) {
+        program = null;
+        setPipStatus(programPip, "error");
+        say(programPlayer, `§cError: ${error}`);
+        return;
+      }
+
+      if (res.error) {
+        const p = programPip;
+        program = null;
+        setPipStatus(p, "error");
+        say(programPlayer, `§cError: ${res.error}`);
+        return;
+      }
+      if (res.done) {
+        const p = programPip;
+        program = null;
+        setPipStatus(p, "idle");
+        say(programPlayer, "§aProgram finished!");
+        return;
+      }
+
+      pendingInput = performPipRequest(programPip, res.request.name, res.request.args);
+      if (MOVEMENTS.has(res.request.name)) {
+        moveCooldown = 0; // pace: one movement per interval
+        return;
+      }
+      // sensor (or unknown): keep pumping this tick, no pacing
     }
   }, 1);
 }
@@ -394,6 +432,7 @@ function helpText(player) {
   player.sendMessage("§f2) Saved programs: §a/scriptevent pip:menu §7(run / edit / delete)");
   player.sendMessage("§f3) Stack concrete, look at the bottom, §a/scriptevent pip:run");
   player.sendMessage("§a lime§7=forward §e yellow§7=turn §c red§7=mine §b lt-blue§7=up §9 blue§7=down §6 orange§7=place");
+  player.sendMessage("§7Sensors: §fpip.scan()§7 (block ahead), §fpip.blocked()§7, §fpip.scan_down()§7 — e.g. §fif pip.blocked(): pip.mine()");
 }
 
 function setup() {
@@ -463,7 +502,8 @@ function setup() {
       }
       startProgram(player, pip, steps);
     } else if (id === "pip:stop") {
-      queue.length = 0;
+      program = null;
+      setPipStatus(pip, "idle");
       say(player, "Stopped.");
     } else if (id === "pip:forward") {
       stepForward(pip);
@@ -482,7 +522,7 @@ function setup() {
   startExecutor();
 
   system.runTimeout(() => {
-    console.warn("[PIP] Loaded. Phase 4 ready - save programs with /scriptevent pip:code, manage them with pip:menu.");
+    console.warn("[PIP] Loaded. Phase 5 ready - sensors live (pip.scan/blocked). Code with /scriptevent pip:code.");
   }, 20);
 }
 
