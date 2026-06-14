@@ -112,9 +112,13 @@ const MAX_REQUESTS_PER_TICK = 64;    // resolve sensors fast, but cap per tick
 // What the Python code is allowed to call on `pip`. Sensors return values.
 const PIP_METHODS = new Set([
   "forward", "turn", "right", "left", "mine", "up", "down", "place",
-  "scan", "scan_down", "scan_up", "blocked"
+  "scan", "scan_down", "scan_up", "blocked",
+  "go_to_player", "follow", "collect", "pickup"
 ]);
-const MOVEMENTS = new Set(["forward", "turn", "right", "left", "mine", "up", "down", "place"]);
+const MOVEMENTS = new Set([
+  "forward", "turn", "right", "left", "mine", "up", "down", "place",
+  "go_to_player", "follow", "collect", "pickup"
+]);
 
 function isUsable(entity) {
   if (!entity) {
@@ -217,6 +221,84 @@ function placeForward(pip) {
   }
 }
 
+// ---- Jobs: follow the nearest player, fetch nearby dropped items ----
+function nearestPlayerTo(entity) {
+  let here = [];
+  try {
+    here = entity.dimension.getPlayers({ location: entity.location, closest: 1, maxDistance: 64 });
+  } catch {
+    /* ignore */
+  }
+  return here[0] ?? world.getAllPlayers()[0] ?? null;
+}
+
+function faceTo(pip, tx, tz) {
+  const dx = tx - pip.location.x;
+  const dz = tz - pip.location.z;
+  const yaw = (Math.atan2(-dx, dz) * 180) / Math.PI;
+  try {
+    pip.setRotation({ x: 0, y: yaw });
+  } catch {
+    /* ignore */
+  }
+}
+
+// One step toward the player. Teleports a short hop so it never gets stuck on
+// terrain; snaps closer if you get far away. Looped by a recipe to "follow".
+function stepTowardPlayer(pip) {
+  const player = nearestPlayerTo(pip);
+  if (!player) {
+    return;
+  }
+  const p = pip.location;
+  const t = player.location;
+  const dx = t.x - p.x;
+  const dz = t.z - p.z;
+  const dist = Math.hypot(dx, dz);
+  faceTo(pip, t.x, t.z);
+  if (dist <= 2) {
+    if (Math.abs(t.y - p.y) > 1) {
+      pip.teleport({ x: p.x, y: t.y, z: p.z }, { dimension: player.dimension });
+    }
+    return; // close enough
+  }
+  if (dist > 12) {
+    pip.teleport({ x: t.x, y: t.y, z: t.z }, { dimension: player.dimension });
+    return;
+  }
+  const stepLen = Math.min(1.5, dist - 1.5);
+  pip.teleport(
+    { x: p.x + (dx / dist) * stepLen, y: t.y, z: p.z + (dz / dist) * stepLen },
+    { dimension: player.dimension }
+  );
+}
+
+// Sweep up nearby dropped items and send them to the player (auto-pickup).
+function collectItemsToPlayer(pip) {
+  const player = nearestPlayerTo(pip);
+  if (!player) {
+    return;
+  }
+  let items = [];
+  try {
+    items = pip.dimension.getEntities({ type: "minecraft:item", location: pip.location, maxDistance: 12 });
+  } catch {
+    return;
+  }
+  let n = 0;
+  for (const it of items) {
+    try {
+      it.teleport(player.location, { dimension: player.dimension });
+      n += 1;
+    } catch {
+      /* ignore */
+    }
+    if (n >= 24) {
+      break;
+    }
+  }
+}
+
 function performAction(pip, action) {
   switch (action) {
     case "forward": stepForward(pip); break;
@@ -255,6 +337,12 @@ function performPipRequest(pip, name, args) {
       const b = blockAhead(pip);
       return Boolean(b && !b.isAir);
     }
+    case "go_to_player": case "follow":
+      stepTowardPlayer(pip);
+      return undefined;
+    case "collect": case "pickup":
+      collectItemsToPlayer(pip);
+      return undefined;
     default:
       return undefined;
   }
@@ -288,9 +376,14 @@ function startProgram(player, pip, steps) {
 }
 
 // ---- Run real Python LIVE: the interpreter steps against the real world ----
-function runPythonProgram(player, pip, source) {
+function runPythonProgram(player, pip, source, opts = {}) {
+  // "Jobs" (follow, pick-up) loop forever until pip:stop, so they need a huge
+  // step budget. Movement is paced per tick, so this never freezes the game.
+  const limits = opts.forever
+    ? { maxSteps: 50000000, maxActions: 50000000 }
+    : { maxSteps: 50000, maxActions: 2000 };
   program = createProgram(source, {
-    limits: { maxSteps: 50000, maxActions: 2000 },
+    limits,
     print: (text) => player.sendMessage(`§7${text}`),
     pipMethods: PIP_METHODS
   });
@@ -299,7 +392,9 @@ function runPythonProgram(player, pip, source) {
   pendingInput = undefined;
   moveCooldown = 0;
   setPipStatus(pip, "run");
-  say(player, "§aRunning your code...");
+  say(player, opts.forever
+    ? "§aOn the job! Stop me anytime with §f/scriptevent pip:stop§a."
+    : "§aRunning your code...");
 }
 
 async function showCodeForm(player, pip, prefillCode, prefillName) {
@@ -389,6 +484,80 @@ async function openProgramActions(player, pip, name) {
     await openProgramsMenu(player, pip);
   } else {
     await openProgramsMenu(player, pip);
+  }
+}
+
+// ============================================================
+//  Recipes: ready-made "jobs" that teach the Python behind them
+// ============================================================
+// Each recipe shows real PIP Python. "forever: true" jobs loop until pip:stop.
+const RECIPES = [
+  {
+    id: "follow", title: "🐾 Follow me", forever: true,
+    desc: "PIP trails you wherever you go.",
+    code: "while True:\n  pip.go_to_player()"
+  },
+  {
+    id: "fetch", title: "🧲 Pick up items", forever: true,
+    desc: "PIP gathers nearby dropped items and brings them to you.",
+    code: "while True:\n  pip.collect()"
+  },
+  {
+    id: "helper", title: "🤖 Helper (follow + pick up)", forever: true,
+    desc: "PIP follows you AND grabs dropped items along the way.",
+    code: "while True:\n  pip.go_to_player()\n  pip.collect()"
+  },
+  {
+    id: "square", title: "⬛ Walk a square", forever: false,
+    desc: "A classic loop: walk a 4x4 square and end facing where you started.",
+    code: "for i in range(4):\n  pip.forward()\n  pip.forward()\n  pip.turn()"
+  },
+  {
+    id: "tunnel", title: "⛏ Dig a tunnel", forever: false,
+    desc: "Mine forward 8 blocks, clearing anything in the way (uses a sensor).",
+    code: "for i in range(8):\n  if pip.blocked():\n    pip.mine()\n  pip.forward()"
+  }
+];
+
+async function openRecipesMenu(player, pip) {
+  const form = new ActionFormData()
+    .title("PIP — Recipes (jobs)")
+    .body("Pick a job. I'll show you the Python behind it, then you can run it or open it in the editor to learn/tweak it.\n§7Jobs marked ∞ run until §f/scriptevent pip:stop§7.");
+  for (const r of RECIPES) {
+    form.button(`${r.title}${r.forever ? "  §7∞" : ""}`);
+  }
+  const res = await showForm(player, form);
+  if (!res || res.canceled) {
+    return;
+  }
+  await openRecipeDetail(player, pip, res.selection);
+}
+
+async function openRecipeDetail(player, pip, index) {
+  const r = RECIPES[index];
+  if (!r) {
+    await openRecipesMenu(player, pip);
+    return;
+  }
+  const form = new ActionFormData()
+    .title(r.title)
+    .body(`§f${r.desc}\n${r.forever ? "§7Runs until §f/scriptevent pip:stop§7.\n" : ""}\n§8─── Python ───\n§a${r.code}`)
+    .button("§2▶ Run it")
+    .button("✍ Open in editor")
+    .button("§8Back");
+  const res = await showForm(player, form);
+  if (!res || res.canceled) {
+    return;
+  }
+  if (res.selection === 0) {
+    say(player, `Recipe: §f${r.title}`);
+    player.sendMessage("§8─── Python ───\n§7" + r.code);
+    lastCodeByPlayer.set(player.id, r.code);
+    runPythonProgram(player, pip, r.code, { forever: r.forever });
+  } else if (res.selection === 1) {
+    await showCodeForm(player, pip, r.code, "");
+  } else {
+    await openRecipesMenu(player, pip);
   }
 }
 
@@ -621,6 +790,7 @@ async function openLesson(player, pip, index) {
 
 function helpText(player) {
   say(player, "§dNew here? Try the guided lessons: §a/scriptevent pip:lessons");
+  say(player, "§dWant me to do a job? §a/scriptevent pip:recipes §7(follow you, pick up items…)");
   say(player, "Ways to program me:");
   player.sendMessage("§f1) Type Python: §a/scriptevent pip:code §7(add a name to save it)");
   player.sendMessage("§7   e.g. §ffor i in range(4): pip.forward(); pip.turn()");
@@ -635,7 +805,7 @@ function setup() {
     if (!event.initialSpawn) {
       return;
     }
-    say(event.player, "Spawn me: §a/scriptevent pip:spawn§r. Try the §a/scriptevent pip:lessons§r! Write code: §apip:code§r. Help: §apip:help");
+    say(event.player, "Spawn me: §a/scriptevent pip:spawn§r. Jobs: §apip:recipes§r · Lessons: §apip:lessons§r · Write code: §apip:code§r · Help: §apip:help");
   });
 
   system.afterEvents.scriptEventReceive.subscribe((event) => {
@@ -660,7 +830,7 @@ function setup() {
       try {
         const pip = player.dimension.spawnEntity(PIP_TYPE, { x: c.x + 0.5, y: player.location.y, z: c.z + 1.5 });
         setHeading(pip, 0);
-        say(player, "Spawned! Stack some blocks and run pip:run, or try pip:forward.");
+        say(player, "Spawned! Give me a job: §a/scriptevent pip:recipes§r (try \"Follow me\"), or learn with §apip:lessons§r.");
       } catch (error) {
         say(player, `Couldn't spawn me: ${error}`);
       }
@@ -685,6 +855,11 @@ function setup() {
 
     if (id === "pip:lessons") {
       system.run(() => { openLessonsMenu(player, pip).catch((err) => player.sendMessage(`§c[PIP] couldn't open the menu: ${err}`)); });
+      return;
+    }
+
+    if (id === "pip:recipes") {
+      system.run(() => { openRecipesMenu(player, pip).catch((err) => player.sendMessage(`§c[PIP] couldn't open the menu: ${err}`)); });
       return;
     }
 
