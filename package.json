@@ -1,0 +1,10 @@
+{
+  "name": "pip-robot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Programmable Python Robot — a Minecraft Bedrock add-on that teaches Python by programming a robot in-game.",
+  "scripts": {
+    "test": "node tools/test-interpreter.js"
+  }
+}

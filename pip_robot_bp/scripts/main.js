@@ -14,8 +14,14 @@
 // ============================================================
 
 import { system, world } from "@minecraft/server";
+import { ModalFormData } from "@minecraft/server-ui";
+import { runPython } from "./interpreter.js";
 
 const PIP_TYPE = "pip:robot";
+
+// Remembers each player's last typed program (this session) to prefill the editor.
+const lastCodeByPlayer = new Map();
+const SAMPLE_CODE = "for i in range(4): pip.forward(); pip.turn()";
 
 // 0 = south (+Z), 1 = west (-X), 2 = north (-Z), 3 = east (+X)
 const HEADINGS = [
@@ -128,6 +134,7 @@ function performAction(pip, action) {
   switch (action) {
     case "forward": stepForward(pip); break;
     case "turn": setHeading(pip, getHeading(pip) + 1); break;
+    case "left": setHeading(pip, getHeading(pip) - 1); break;
     case "mine": mineForward(pip); break;
     case "up": moveVertical(pip, 1); break;
     case "down": moveVertical(pip, -1); break;
@@ -169,6 +176,64 @@ function startProgram(player, pip, steps) {
   player.sendMessage("§7" + steps.map((s) => s.py).join("\n§7"));
 }
 
+// ---- Run real Python: interpret -> action list -> play through the queue ----
+function runPythonProgram(player, pip, source) {
+  const actionList = [];
+  const api = {
+    pip: {
+      forward: () => actionList.push("forward"),
+      turn: () => actionList.push("turn"),
+      right: () => actionList.push("turn"),
+      left: () => actionList.push("left"),
+      mine: () => actionList.push("mine"),
+      up: () => actionList.push("up"),
+      down: () => actionList.push("down"),
+      place: () => actionList.push("place")
+    },
+    print: (text) => player.sendMessage(`§7${text}`)
+  };
+
+  const result = runPython(source, api, { maxSteps: 50000, maxActions: 500 });
+  if (!result.ok) {
+    say(player, `§cOops: ${result.error}`);
+    return;
+  }
+  if (actionList.length === 0) {
+    say(player, "Ran your code - but it didn't move me. Try pip.forward()!");
+    return;
+  }
+
+  queue.length = 0;
+  for (const a of actionList) {
+    queue.push(a);
+  }
+  activePip = pip;
+  activePlayer = player;
+  tickCounter = 0;
+  say(player, `§aRunning your Python (${actionList.length} steps)...`);
+}
+
+async function showCodeForm(player, pip) {
+  const last = lastCodeByPlayer.get(player.id) ?? SAMPLE_CODE;
+  const form = new ModalFormData()
+    .title("PIP — write Python")
+    .textField(
+      "Code: pip.forward() turn() left() mine() up() down() place()\nUse for / if / while / def. Separate steps with ; or new lines.",
+      "type Python here",
+      last
+    );
+  const response = await form.show(player);
+  if (response.canceled) {
+    return;
+  }
+  const code = `${response.formValues?.[0] ?? ""}`.trim();
+  if (!code) {
+    return;
+  }
+  lastCodeByPlayer.set(player.id, code);
+  runPythonProgram(player, pip, code);
+}
+
 // ---- Tick-based executor: one action every few ticks ----
 function startExecutor() {
   system.runInterval(() => {
@@ -201,10 +266,11 @@ function startExecutor() {
 }
 
 function helpText(player) {
-  say(player, "Build a program by stacking concrete (bottom = first step):");
-  player.sendMessage("§a lime§7=forward  §e yellow§7=turn  §c red§7=mine");
-  player.sendMessage("§b lt-blue§7=up  §9 blue§7=down  §6 orange§7=place");
-  player.sendMessage("§7Then LOOK at the bottom block and run §a/scriptevent pip:run");
+  say(player, "Two ways to program me:");
+  player.sendMessage("§f1) Type Python: §a/scriptevent pip:code");
+  player.sendMessage("§7   e.g. §ffor i in range(4): pip.forward(); pip.turn()");
+  player.sendMessage("§f2) Stack concrete, look at the bottom, §a/scriptevent pip:run");
+  player.sendMessage("§a lime§7=forward §e yellow§7=turn §c red§7=mine §b lt-blue§7=up §9 blue§7=down §6 orange§7=place");
 }
 
 function setup() {
@@ -212,7 +278,7 @@ function setup() {
     if (!event.initialSpawn) {
       return;
     }
-    say(event.player, "Spawn me: §a/scriptevent pip:spawn§r. Program help: §a/scriptevent pip:help");
+    say(event.player, "Spawn me: §a/scriptevent pip:spawn§r, then write code: §a/scriptevent pip:code§r (or stack blocks + pip:run). Help: §a/scriptevent pip:help");
   });
 
   system.afterEvents.scriptEventReceive.subscribe((event) => {
@@ -250,6 +316,11 @@ function setup() {
       return;
     }
 
+    if (id === "pip:code") {
+      system.run(() => { showCodeForm(player, pip).catch(() => {}); });
+      return;
+    }
+
     if (id === "pip:run") {
       const hit = player.getBlockFromViewDirection({ maxDistance: 8 });
       const block = hit?.block;
@@ -283,7 +354,7 @@ function setup() {
   startExecutor();
 
   system.runTimeout(() => {
-    console.warn("[PIP] Loaded. Phase 2 ready - stack blocks, look at the bottom, /scriptevent pip:run.");
+    console.warn("[PIP] Loaded. Phase 3 ready - write real Python with /scriptevent pip:code.");
   }, 20);
 }
 

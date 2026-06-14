@@ -4,8 +4,11 @@ A Minecraft **Bedrock** add-on where you program a cute robot named **PIP** in
 Python-style code — *in the game* — learning to code by teaching PIP to mine,
 build, farm, and explore.
 
-> **Status:** Phase 0 — the add-on loads and runs. PIP can say hello. The robot,
-> editor, and Python interpreter come next (see [BLUEPRINT.md](BLUEPRINT.md)).
+> **Status:** Phase 3 — PIP is a working robot you program in **real Python**.
+> A small Python interpreter (lexer → parser → evaluator), written from scratch
+> in JavaScript, runs in-game and drives PIP. Supports variables, `for`/`while`,
+> `if/elif/else`, functions, lists, and more. Up next: persistence + lessons
+> (see [BLUEPRINT.md](BLUEPRINT.md)).
 
 ---
 
@@ -13,9 +16,25 @@ build, farm, and explore.
 
 ```
 pip_robot_bp/    Behavior pack (game logic / scripts)
-pip_robot_rp/    Resource pack (PIP's model + textures — coming in Phase 1)
+  scripts/interpreter.js   The Python-subset interpreter (pure JS, unit-tested)
+  scripts/main.js          Robot entity, action queue, in-game commands
+pip_robot_rp/    Resource pack (PIP's model + texture)
+tools/           Build + interpreter test suite
 BLUEPRINT.md     The full design + phased build plan
 ```
+
+## Program PIP
+
+Spawn PIP with `/scriptevent pip:spawn`, then either:
+- **Type Python** — `/scriptevent pip:code` opens an editor. Example:
+  ```python
+  for i in range(4):
+      pip.forward()
+      pip.turn()
+  ```
+- **Stack blocks** — colored concrete as instructions, then `/scriptevent pip:run`.
+
+The interpreter has its own tests: `npm test` (or `node tools/test-interpreter.js`).
 
 ## Try it (Phase 0)
 
