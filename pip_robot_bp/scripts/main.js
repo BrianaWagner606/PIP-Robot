@@ -129,6 +129,27 @@ function isUsable(entity) {
   return true;
 }
 
+function delayTicks(ticks) {
+  return new Promise((resolve) => system.runTimeout(resolve, ticks));
+}
+
+// Showing a form right after a chat command often bounces with "UserBusy"
+// (the command UI is still closing). Retry for a few seconds until it opens.
+async function showForm(player, form, maxTries = 40) {
+  for (let i = 0; i < maxTries; i += 1) {
+    if (!isUsable(player)) {
+      return null;
+    }
+    const response = await form.show(player);
+    if (response.canceled && response.cancelationReason === "UserBusy") {
+      await delayTicks(10);
+      continue;
+    }
+    return response;
+  }
+  return null;
+}
+
 function say(player, message) {
   if (player) {
     player.sendMessage(`§b[PIP]§r ${message}`);
@@ -292,8 +313,8 @@ async function showCodeForm(player, pip, prefillCode, prefillName) {
     )
     .textField("Save as (optional name)", "e.g. spiral", prefillName ?? "");
 
-  const response = await form.show(player);
-  if (response.canceled) {
+  const response = await showForm(player, form);
+  if (!response || response.canceled) {
     return;
   }
   const code = `${response.formValues?.[0] ?? ""}`.trim();
@@ -321,8 +342,8 @@ async function openProgramsMenu(player, pip) {
   }
   form.button("Close");
 
-  const res = await form.show(player);
-  if (res.canceled) {
+  const res = await showForm(player, form);
+  if (!res || res.canceled) {
     return;
   }
   if (res.selection === 0) {
@@ -349,8 +370,8 @@ async function openProgramActions(player, pip, name) {
     .button("🗑 Delete")
     .button("Back");
 
-  const res = await form.show(player);
-  if (res.canceled) {
+  const res = await showForm(player, form);
+  if (!res || res.canceled) {
     return;
   }
   if (res.selection === 0) {
@@ -540,8 +561,8 @@ async function openLessonsMenu(player, pip) {
   }
   form.button("Close");
 
-  const res = await form.show(player);
-  if (res.canceled) {
+  const res = await showForm(player, form);
+  if (!res || res.canceled) {
     return;
   }
   if (res.selection >= 0 && res.selection < LESSONS.length) {
@@ -559,8 +580,8 @@ async function openLesson(player, pip, index) {
     .button("✔ Check my work")
     .button("Back");
 
-  const res = await form.show(player);
-  if (res.canceled) {
+  const res = await showForm(player, form);
+  if (!res || res.canceled) {
     return;
   }
   if (res.selection === 0) {
@@ -648,17 +669,17 @@ function setup() {
     }
 
     if (id === "pip:code") {
-      system.run(() => { showCodeForm(player, pip).catch(() => {}); });
+      system.run(() => { showCodeForm(player, pip).catch((err) => player.sendMessage(`§c[PIP] couldn't open the menu: ${err}`)); });
       return;
     }
 
     if (id === "pip:menu") {
-      system.run(() => { openProgramsMenu(player, pip).catch(() => {}); });
+      system.run(() => { openProgramsMenu(player, pip).catch((err) => player.sendMessage(`§c[PIP] couldn't open the menu: ${err}`)); });
       return;
     }
 
     if (id === "pip:lessons") {
-      system.run(() => { openLessonsMenu(player, pip).catch(() => {}); });
+      system.run(() => { openLessonsMenu(player, pip).catch((err) => player.sendMessage(`§c[PIP] couldn't open the menu: ${err}`)); });
       return;
     }
 

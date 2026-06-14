@@ -4,7 +4,7 @@
     "name": "Programmable Python Robot (PIP) — Resources",
     "description": "Textures, models, and animations for PIP.",
     "uuid": "e60cbe34-a81b-4e16-ac20-02c0838589c1",
-    "version": [0, 6, 0],
+    "version": [0, 6, 1],
     "min_engine_version": [1, 21, 80]
   },
   "modules": [
