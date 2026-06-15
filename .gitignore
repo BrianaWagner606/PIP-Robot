@@ -5,6 +5,7 @@ dist/
 
 # Local launcher / machine-specific
 bds-path.txt
+bds-prev-world.txt
 
 # Secrets (none yet; here so future keys never get committed)
 *-key.txt

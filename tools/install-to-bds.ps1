@@ -13,7 +13,7 @@
 #   -WorldName "PIP"                (the new world to create for PIP)
 # ============================================================
 param(
-  [string]$BdsPath = "C:\Users\bjw25\OneDrive\Desktop\Projects\MinecraftBDS",
+  [string]$BdsPath = "",
   [string]$WorldName = "PIP",
   [switch]$Activate
 )
@@ -38,6 +38,12 @@ function Fail($msg) { Write-Host "ERROR: $msg" -ForegroundColor Red; exit 1 }
 $NoBom = New-Object System.Text.UTF8Encoding($false)
 function Write-Text($path, $text) { [System.IO.File]::WriteAllText($path, $text, $NoBom) }
 
+# Resolve the BDS path: -BdsPath, else the remembered one, else ask.
+if (-not $BdsPath) {
+  $cfg = Join-Path $root 'bds-path.txt'
+  if (Test-Path $cfg) { $BdsPath = (Get-Content $cfg -Raw).Trim() }
+}
+if (-not $BdsPath) { Fail "No BDS path. Pass -BdsPath '<folder containing bedrock_server.exe>' (or run start-pip.bat, which remembers it)." }
 if (-not (Test-Path $BdsPath)) { Fail "BDS folder not found: $BdsPath  (pass -BdsPath '<path>')" }
 foreach ($d in @('behavior_packs','resource_packs','worlds')) {
   if (-not (Test-Path (Join-Path $BdsPath $d))) { Fail "Doesn't look like a BDS (missing '$d') : $BdsPath" }
