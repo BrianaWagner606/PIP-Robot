@@ -113,7 +113,7 @@ const MAX_REQUESTS_PER_TICK = 64;    // resolve sensors fast, but cap per tick
 // What the Python code is allowed to call on `pip`. Sensors return values.
 const PIP_METHODS = new Set([
   "forward", "turn", "right", "left", "mine", "up", "down", "place",
-  "scan", "scan_down", "scan_up", "blocked",
+  "scan", "scan_down", "scan_up", "blocked", "mob_near",
   "go_to_player", "follow", "collect", "pickup",
   "defend", "attack", "fight"
 ]);
@@ -362,6 +362,16 @@ function hopToward(pip, t, dim) {
   pip.teleport({ x: nx, y: gy !== null ? gy : t.y, z: nz }, { dimension: dim });
 }
 
+// Sensor: is a hostile mob within range? (lets programs decide when to fight)
+function mobNear(pip, range = 12) {
+  try {
+    const mobs = pip.dimension.getEntities({ location: pip.location, maxDistance: range, families: ["monster"] });
+    return mobs.some((m) => m && m.id !== pip.id);
+  } catch {
+    return false;
+  }
+}
+
 // Chase and hit the nearest hostile mob. Looped by a recipe to "guard" you.
 function defendAgainstMobs(pip) {
   let mobs = [];
@@ -440,6 +450,8 @@ function performPipRequest(pip, name, args) {
       const b = blockAhead(pip);
       return Boolean(b && !b.isAir);
     }
+    case "mob_near":
+      return mobNear(pip);
     case "go_to_player": case "follow":
       stepTowardPlayer(pip);
       return undefined;
@@ -652,8 +664,8 @@ const RECIPES = [
   },
   {
     id: "bodyguard", title: "🛡 Bodyguard (follow + fight)", forever: true,
-    desc: "PIP follows you and attacks any hostile mobs that come close.",
-    code: "while True:\n  pip.defend()\n  pip.go_to_player()"
+    desc: "PIP follows you, and switches to fighting whenever a hostile mob is near.",
+    code: "while True:\n  if pip.mob_near():\n    pip.defend()\n  else:\n    pip.go_to_player()"
   },
   {
     id: "square", title: "⬛ Walk a square", forever: false,
@@ -875,6 +887,7 @@ async function openAddBlock(player, pip) {
     .button("Repeat forever")
     .button("If path is blocked")
     .button("If nothing below me")
+    .button("If a mob is near")
     .button("§8Back");
   const res = await showForm(player, form);
   if (!res || res.canceled) {
@@ -892,6 +905,8 @@ async function openAddBlock(player, pip) {
     buildAddHeader(state, "if pip.blocked():");
   } else if (res.selection === 3) {
     buildAddHeader(state, "if pip.scan_down() == 'air':");
+  } else if (res.selection === 4) {
+    buildAddHeader(state, "if pip.mob_near():");
   }
   await openBuilder(player, pip);
 }

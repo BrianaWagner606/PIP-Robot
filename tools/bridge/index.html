@@ -69,7 +69,7 @@
 <script>
 const STARTER = `# Write Python. PIP runs it in the game.
 # Moves:   pip.forward() turn() left() mine() up() down() place()
-# Sensors: pip.scan()  pip.blocked()  pip.scan_down()
+# Sensors: pip.scan()  pip.blocked()  pip.scan_down()  pip.mob_near()
 # Jobs:    pip.go_to_player()  pip.collect()  pip.defend()
 
 for i in range(4):
@@ -84,6 +84,7 @@ const SNIPPETS = [
   { name: "Follow me", code: "while True:\n    pip.go_to_player()\n" },
   { name: "Pick up", code: "while True:\n    pip.collect()\n" },
   { name: "Fight mobs", code: "while True:\n    pip.defend()\n" },
+  { name: "Bodyguard", code: "while True:\n    if pip.mob_near():\n        pip.defend()\n    else:\n        pip.go_to_player()\n" },
 ];
 
 let cm = null;
