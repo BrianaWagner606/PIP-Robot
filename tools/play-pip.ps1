@@ -58,6 +58,25 @@ if ($cur -eq 'PIP') {
 Set-Level 'PIP'
 Write-Host "Server world -> PIP   (will switch back to '$prev' when you stop)" -ForegroundColor Green
 
+# The browser bridge uses @minecraft/server-net (a -beta module), which only
+# loads if the world has the "Beta APIs" experiment ON. Fresh BDS worlds don't
+# have it, so ensure it here (idempotent).
+$pipLevel = Join-Path $BdsPath 'worlds\PIP\level.dat'
+if (-not (Test-Path $pipLevel)) {
+  # First run: seed a valid, experiment-enabled level.dat from the previous world
+  $seed = Join-Path $BdsPath "worlds\$prev\level.dat"
+  if (Test-Path $seed) {
+    Copy-Item $seed $pipLevel -Force
+    Copy-Item $seed "${pipLevel}_old" -Force -ErrorAction SilentlyContinue
+  }
+}
+if (Test-Path $pipLevel) {
+  & node (Join-Path $root 'tools\enable-beta-apis.mjs') $pipLevel | Out-Null
+  Write-Host "Beta APIs experiment ensured on the PIP world." -ForegroundColor Green
+} else {
+  Write-Host "Note: PIP world's level.dat not found yet - it'll generate on first start." -ForegroundColor Yellow
+}
+
 # 3) Start the editor bridge in its own window + open the browser
 Write-Host "Starting the code-editor bridge..." -ForegroundColor Cyan
 Start-Process -FilePath 'cmd.exe' `
