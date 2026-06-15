@@ -192,10 +192,45 @@ function pipCell(pip) {
   return { x: Math.floor(loc.x), y: Math.floor(loc.y), z: Math.floor(loc.z) };
 }
 
+function isAirBlock(block) {
+  return Boolean(block && block.isAir);
+}
+
+// Find a standing spot near yStart at column (x,z): feet+head clear, solid below.
+// Checks the same level first, then a small step up/down. Returns Y or null.
+function safeGroundY(dim, x, yStart, z) {
+  for (const dy of [0, 1, -1, 2, -2, 3, -3]) {
+    const y = Math.floor(yStart) + dy;
+    const feet = dim.getBlock({ x, y, z });
+    const head = dim.getBlock({ x, y: y + 1, z });
+    const below = dim.getBlock({ x, y: y - 1, z });
+    if (isAirBlock(feet) && isAirBlock(head) && below && !below.isAir) {
+      return y;
+    }
+  }
+  return null;
+}
+
 function stepForward(pip) {
   const h = HEADINGS[getHeading(pip)];
   const c = pipCell(pip);
-  pip.teleport({ x: c.x + 0.5 + h.dx, y: pip.location.y, z: c.z + 0.5 + h.dz }, { dimension: pip.dimension });
+  const tx = c.x + h.dx;
+  const tz = c.z + h.dz;
+  const dim = pip.dimension;
+  let y = safeGroundY(dim, tx, c.y, tz);
+  if (y === null) {
+    // No footing within a step: walk into open air if clear (physics drops it);
+    // otherwise it's a wall taller than a step - don't move, so PIP never
+    // buries itself inside a block (which is what was getting it killed).
+    const feet = dim.getBlock({ x: tx, y: c.y, z: tz });
+    const head = dim.getBlock({ x: tx, y: c.y + 1, z: tz });
+    if (isAirBlock(feet) && isAirBlock(head)) {
+      y = c.y;
+    } else {
+      return; // blocked
+    }
+  }
+  pip.teleport({ x: tx + 0.5, y, z: tz + 0.5 }, { dimension: dim });
 }
 
 function moveVertical(pip, dy) {
@@ -268,8 +303,13 @@ function stepTowardPlayer(pip) {
     return;
   }
   const stepLen = Math.min(1.5, dist - 1.5);
+  const nx = p.x + (dx / dist) * stepLen;
+  const nz = p.z + (dz / dist) * stepLen;
+  // Settle onto the ground near the player's height so PIP doesn't teleport
+  // into a hillside (which got it stuck/suffocating before).
+  const gy = safeGroundY(player.dimension, Math.floor(nx), t.y, Math.floor(nz));
   pip.teleport(
-    { x: p.x + (dx / dist) * stepLen, y: t.y, z: p.z + (dz / dist) * stepLen },
+    { x: nx, y: gy !== null ? gy : t.y, z: nz },
     { dimension: player.dimension }
   );
 }
