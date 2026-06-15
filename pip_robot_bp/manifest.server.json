@@ -4,7 +4,7 @@
     "name": "Programmable Python Robot (PIP) — Server",
     "description": "Dedicated-server build of PIP: adds the browser code editor bridge (needs @minecraft/server-net). Use this folder on a Bedrock Dedicated Server only.",
     "uuid": "5d9c1b33-1d2a-44df-b735-346deeb1262a",
-    "version": [0, 6, 5],
+    "version": [0, 6, 6],
     "min_engine_version": [1, 21, 80]
   },
   "modules": [

@@ -24,7 +24,13 @@ $root = Split-Path -Parent $PSScriptRoot
 # PIP pack identities (must match the manifests)
 $BP_UUID = "5d9c1b33-1d2a-44df-b735-346deeb1262a"
 $RP_UUID = "e60cbe34-a81b-4e16-ac20-02c0838589c1"
-$VERSION = "[0, 6, 5]"
+
+# Read a pack's version array straight from its manifest so the world's pack
+# reference always matches what's installed (no hardcoded version to drift).
+function Get-PackVersion($manifestPath) {
+  $j = Get-Content $manifestPath -Raw | ConvertFrom-Json
+  return "[" + ($j.header.version -join ", ") + "]"
+}
 
 function Fail($msg) { Write-Host "ERROR: $msg" -ForegroundColor Red; exit 1 }
 
@@ -57,8 +63,10 @@ Write-Host "Copied PIP packs into the BDS (study_quiz packs untouched)." -Foregr
 $world = Join-Path $BdsPath "worlds\$WorldName"
 if (-not (Test-Path $world)) { New-Item -ItemType Directory -Path $world -Force | Out-Null }
 
-$bpJson = "[ { ""pack_id"": ""$BP_UUID"", ""version"": $VERSION } ]"
-$rpJson = "[ { ""pack_id"": ""$RP_UUID"", ""version"": $VERSION } ]"
+$bpVer = Get-PackVersion (Join-Path $dstBp 'manifest.json')
+$rpVer = Get-PackVersion (Join-Path $dstRp 'manifest.json')
+$bpJson = "[ { ""pack_id"": ""$BP_UUID"", ""version"": $bpVer } ]"
+$rpJson = "[ { ""pack_id"": ""$RP_UUID"", ""version"": $rpVer } ]"
 Write-Text (Join-Path $world 'world_behavior_packs.json') $bpJson
 Write-Text (Join-Path $world 'world_resource_packs.json') $rpJson
 if (-not (Test-Path (Join-Path $world 'levelname.txt'))) {
