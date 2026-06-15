@@ -7,7 +7,7 @@
       "textures": { "default": "textures/entity/pip" },
       "geometry": { "default": "geometry.pip" },
       "render_controllers": ["controller.render.default"],
-      "spawn_egg": { "base_color": "#2bb3ad", "overlay_color": "#ff7f6b" }
+      "spawn_egg": { "base_color": "#ffc8e0", "overlay_color": "#b4f0d6" }
     }
   }
 }
