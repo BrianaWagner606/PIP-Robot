@@ -114,11 +114,13 @@ const MAX_REQUESTS_PER_TICK = 64;    // resolve sensors fast, but cap per tick
 const PIP_METHODS = new Set([
   "forward", "turn", "right", "left", "mine", "up", "down", "place",
   "scan", "scan_down", "scan_up", "blocked",
-  "go_to_player", "follow", "collect", "pickup"
+  "go_to_player", "follow", "collect", "pickup",
+  "defend", "attack", "fight"
 ]);
 const MOVEMENTS = new Set([
   "forward", "turn", "right", "left", "mine", "up", "down", "place",
-  "go_to_player", "follow", "collect", "pickup"
+  "go_to_player", "follow", "collect", "pickup",
+  "defend", "attack", "fight"
 ]);
 
 function isUsable(entity) {
@@ -340,6 +342,66 @@ function collectItemsToPlayer(pip) {
   }
 }
 
+function dist3(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+// Hop a short step toward a world location, settling on safe ground.
+function hopToward(pip, t, dim) {
+  const p = pip.location;
+  const dx = t.x - p.x;
+  const dz = t.z - p.z;
+  const d = Math.hypot(dx, dz);
+  if (d < 0.05) {
+    return;
+  }
+  const stepLen = Math.min(1.5, d);
+  const nx = p.x + (dx / d) * stepLen;
+  const nz = p.z + (dz / d) * stepLen;
+  const gy = safeGroundY(dim, Math.floor(nx), t.y, Math.floor(nz));
+  pip.teleport({ x: nx, y: gy !== null ? gy : t.y, z: nz }, { dimension: dim });
+}
+
+// Chase and hit the nearest hostile mob. Looped by a recipe to "guard" you.
+function defendAgainstMobs(pip) {
+  let mobs = [];
+  try {
+    mobs = pip.dimension.getEntities({ location: pip.location, maxDistance: 14, families: ["monster"] });
+  } catch {
+    return;
+  }
+  let target = null;
+  let best = Infinity;
+  for (const m of mobs) {
+    if (!m || m.id === pip.id) {
+      continue;
+    }
+    const d = dist3(pip.location, m.location);
+    if (d < best) {
+      best = d;
+      target = m;
+    }
+  }
+  if (!target) {
+    return;
+  }
+  faceTo(pip, target.location.x, target.location.z);
+  if (best > 2.2) {
+    hopToward(pip, target.location, pip.dimension); // close in
+    return;
+  }
+  try {
+    target.applyDamage(8, { cause: "entityAttack", damagingEntity: pip });
+  } catch {
+    /* ignore */
+  }
+  try {
+    pip.dimension.playSound("game.player.attack.strong", pip.location);
+  } catch {
+    /* ignore */
+  }
+}
+
 function performAction(pip, action) {
   switch (action) {
     case "forward": stepForward(pip); break;
@@ -383,6 +445,9 @@ function performPipRequest(pip, name, args) {
       return undefined;
     case "collect": case "pickup":
       collectItemsToPlayer(pip);
+      return undefined;
+    case "defend": case "attack": case "fight":
+      defendAgainstMobs(pip);
       return undefined;
     default:
       return undefined;
@@ -581,6 +646,16 @@ const RECIPES = [
     code: "while True:\n  pip.go_to_player()\n  pip.collect()"
   },
   {
+    id: "guard", title: "🗡 Fight nearby mobs", forever: true,
+    desc: "PIP hunts down and attacks hostile mobs near you.",
+    code: "while True:\n  pip.defend()"
+  },
+  {
+    id: "bodyguard", title: "🛡 Bodyguard (follow + fight)", forever: true,
+    desc: "PIP follows you and attacks any hostile mobs that come close.",
+    code: "while True:\n  pip.defend()\n  pip.go_to_player()"
+  },
+  {
     id: "square", title: "⬛ Walk a square", forever: false,
     desc: "A classic loop: walk a 4x4 square and end facing where you started.",
     code: "for i in range(4):\n  pip.forward()\n  pip.forward()\n  pip.turn()"
@@ -710,7 +785,8 @@ const STEP_ACTIONS = [
   { label: "Go down", text: "pip.down()" },
   { label: "Place block", text: "pip.place()" },
   { label: "Step toward me (follow)", text: "pip.go_to_player()" },
-  { label: "Collect nearby items", text: "pip.collect()" }
+  { label: "Collect nearby items", text: "pip.collect()" },
+  { label: "Fight nearby mob", text: "pip.defend()" }
 ];
 const REPEAT_CHOICES = ["2", "3", "4", "5", "6", "8", "10", "12", "16", "20"];
 

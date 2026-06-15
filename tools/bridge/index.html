@@ -70,7 +70,7 @@
 const STARTER = `# Write Python. PIP runs it in the game.
 # Moves:   pip.forward() turn() left() mine() up() down() place()
 # Sensors: pip.scan()  pip.blocked()  pip.scan_down()
-# Jobs:    pip.go_to_player()  pip.collect()
+# Jobs:    pip.go_to_player()  pip.collect()  pip.defend()
 
 for i in range(4):
     pip.forward()
@@ -83,6 +83,7 @@ const SNIPPETS = [
   { name: "Tunnel", code: "for i in range(8):\n    if pip.blocked():\n        pip.mine()\n    pip.forward()\n" },
   { name: "Follow me", code: "while True:\n    pip.go_to_player()\n" },
   { name: "Pick up", code: "while True:\n    pip.collect()\n" },
+  { name: "Fight mobs", code: "while True:\n    pip.defend()\n" },
 ];
 
 let cm = null;

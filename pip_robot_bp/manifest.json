@@ -4,7 +4,7 @@
     "name": "Programmable Python Robot (PIP)",
     "description": "Program a cute robot named PIP in Python-style code, in-game. Learn to code by teaching PIP to mine, build, and explore.",
     "uuid": "5d9c1b33-1d2a-44df-b735-346deeb1262a",
-    "version": [0, 6, 7],
+    "version": [0, 6, 8],
     "min_engine_version": [1, 21, 80]
   },
   "modules": [
